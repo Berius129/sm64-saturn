@@ -122,6 +122,12 @@ void sat_read_pad(struct SatPad *pad) {
     if (held & PERIPHERAL_DIGITAL_START) pad->button |= N64_START;
 
     if (SAT_AUTOPLAY && _dialog_open && (_frame % 30) < 2) pad->button |= N64_A;
+    // After the intro, walk in a slow circle
+    if (SAT_AUTOPLAY && !_dialog_open && _frame > 1700) {
+        pad->stick_y = 60;
+        pad->stick_x = 30;
+        return;
+    }
 
     if (held & PERIPHERAL_DIGITAL_LEFT) pad->stick_x = -80;
     if (held & PERIPHERAL_DIGITAL_RIGHT) pad->stick_x = 80;

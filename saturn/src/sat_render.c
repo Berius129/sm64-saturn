@@ -16,7 +16,7 @@
 #define FOCAL 290 // (SCREEN_H / 2) / tan(45 deg / 2): SM64's default vertical FOV
 #define NEAR_Z 64
 #define FAR_Z 16383
-#define MAX_COORD 1500 // VDP1 vertex coordinates are 13-bit signed; skip anything wilder
+#define MAX_COORD 640 // VDP1 time grows with polygon size; skip huge near-camera ones (no clipping yet)
 
 #define MAX_POLYS 2300
 #define BUCKET_SHIFT 5
@@ -195,6 +195,19 @@ void sat_render_scene(const struct SatScene *s) {
         }
     }
 
+    // Liveness bar along the top edge: grows by one pixel per rendered frame (VDP1-only, so
+    // it keeps working even if the VDP2 debug text stalls)
+    {
+        static int16_t calls;
+        const int16_t w = (calls++ % 300) - 150;
+        const int16_vec2_t quad[4] = {
+            INT16_VEC2_INITIALIZER(-150, 114), INT16_VEC2_INITIALIZER(w, 114),
+            INT16_VEC2_INITIALIZER(w, 117), INT16_VEC2_INITIALIZER(-150, 117),
+        };
+        _polygon(cmd, RGB1555(1, 31, 31, 31), quad);
+        cmd++;
+    }
+
     // Mario marker, on top
     int16_vec2_t m;
     const int16_t mario[3] = { s->mario[0], s->mario[1] + 80, s->mario[2] };
@@ -223,6 +236,13 @@ void sat_render_scene(const struct SatScene *s) {
     vdp1_cmdt_end_set(cmd);
     _list->count = (cmd - _list->cmdts) + 1;
 
+    // Never block on the VDP1: if it is still plotting the previous list (big polygons near
+    // the camera can take longer than a game frame), drop this one and keep the old image.
+    // Waiting inside vdp1_sync_cmdt_list_put() here froze the game.
+    if (vdp1_sync_busy()) {
+        sat_render_stats[3] = -1;
+        return;
+    }
     vdp1_sync_cmdt_list_put(_list, 0);
     vdp1_sync_render();
     vdp1_sync();
