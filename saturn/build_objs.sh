@@ -12,7 +12,8 @@ CFLAGS=(-c -Os -m2 -fsigned-char -std=gnu90 -nostdinc -fno-builtin -w -ffunction
   -DNO_SEGMENTED_MEMORY
   -I../saturn/src -Iinclude -Ibuild/us -Ibuild/us/include -Isrc -I. -Iinclude/libc)
 
-LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' | sort)
+# profiler.c is replaced by saturn/src/sm64_profile.c
+LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' ! -name profiler.c | sort)
 # libultra pieces that are plain C
 ULTRA="lib/src/guMtxF2L.c lib/src/guNormalize.c lib/src/guOrthoF.c lib/src/guPerspectiveF.c
   lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c lib/src/math/sinf.c lib/src/math/cosf.c"

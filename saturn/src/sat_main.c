@@ -37,10 +37,25 @@ static uint32_t _ticks_to_us(uint32_t ticks) {
     return (ticks * FRT_TICK_NS) / 1000;
 }
 
+unsigned short sat_ticks(void) {
+    return cpu_frt_count_get();
+}
+
+// Averages per frame over the report window, drawn below the frame info.
+void sat_show_profile(const char *const *names, const unsigned int *ticks, const unsigned int *calls,
+                      int count, int frames) {
+    dbgio_printf("\x1b[14;1H perfil (promedio por frame, %i frames)\n", frames);
+    for (int i = 0; i < count; i++) {
+        const uint32_t us = _ticks_to_us(ticks[i] / frames);
+        dbgio_printf(" %-14s %3lu.%01lu ms  %5u llamadas\n", names[i], us / 1000, (us % 1000) / 100,
+                     calls[i] / frames);
+    }
+}
+
 void sat_mark(const char *step) {
     static uint32_t n;
 
-    dbgio_printf("\x1b[%lu;2H %02lu %s          ", 14 + (n % 10), n, step);
+    dbgio_printf("\x1b[%lu;32H%02lu %-8.8s", 3 + (n % 8), n, step);
     n++;
     dbgio_flush();
     vdp2_sync();
@@ -48,9 +63,6 @@ void sat_mark(const char *step) {
 }
 
 void sat_wait_vblank(void) {
-    static uint32_t waits;
-
-    dbgio_printf("\x1b[24;2H vblank waits: %lu", ++waits);
     // The game waits twice per frame; the first wait marks the end of the frame's work.
     if (_vblank_phase == 0) {
         _work_ticks = cpu_frt_count_get();
@@ -95,7 +107,8 @@ void sat_read_pad(struct SatPad *pad) {
     if (held & PERIPHERAL_DIGITAL_DOWN) pad->stick_y = -80;
 }
 
-void sat_end_frame(int level, int x, int y, int z, unsigned int action) {
+void sat_end_frame(int level, int x, int y, int z, unsigned int action, int actionArg, int camCutscene,
+                   int dialog) {
     const uint32_t us = _ticks_to_us(_work_ticks);
 
     _frame++;
@@ -107,10 +120,11 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action) {
                  " mario   x=%6i\n"
                  "         y=%6i\n"
                  "         z=%6i\n"
-                 " accion  0x%08X\n\n"
+                 " accion  0x%08X arg %i\n"
+                 " camara  cinematica %i   dialogo %i\n"
                  " logica  %3lu.%01lu ms  (presupuesto 33.3)\n"
                  " peor    %3lu.%01lu ms\n",
-                 _frame, level, x, y, z, action,
+                 _frame, level, x, y, z, action, actionArg, camCutscene, dialog,
                  us / 1000, (us % 1000) / 100,
                  _ticks_to_us(_worst_ticks) / 1000, (_ticks_to_us(_worst_ticks) % 1000) / 100);
 }

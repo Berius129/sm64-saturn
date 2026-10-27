@@ -7,7 +7,10 @@
 #include "game/area.h"
 #include "game/level_update.h"
 #include "game/game_init.h"
+#include "game/camera.h"
 #include "sat_bridge.h"
+
+extern s16 gDialogID; // src/game/ingame_menu.c, not in any header
 
 u64 osClockRate = 62500000;
 u32 osTvType = TV_TYPE_NTSC;
@@ -142,7 +145,8 @@ void osViSwapBuffer(UNUSED void *vaddr) {
     struct MarioState *m = &gMarioStates[0];
 
     sTime += osClockRate / 30 * 3 / 4; // CPU count ticks at 3/4 of the clock rate
-    sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action);
+    sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action, m->actionArg,
+                  gCamera != NULL ? gCamera->cutscene : -1, gDialogID);
 }
 
 void osViSetMode(UNUSED OSViMode *mode) {

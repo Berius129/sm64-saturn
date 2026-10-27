@@ -22,6 +22,9 @@ LIBSM64:= $(THIS_ROOT)/obj/libsm64.a
 SH_SPECS:= $(THIS_ROOT)/sm64sat.specs yaul-main.specs
 
 SH_CFLAGS+= -Os -I$(THIS_ROOT)/src
+PROFILE_WRAPS:= update_objects execute_mario_action update_camera find_floor find_wall_collisions \
+	find_ceil load_object_collision_model geo_process_root
+SH_LDFLAGS+= $(foreach f,$(PROFILE_WRAPS),-Wl,--wrap=$(f))
 SH_LDFLAGS+= -Wl,--start-group $(LIBSM64) -lyaul -lgcc -Wl,--end-group
 
 IP_VERSION:= V0.003
