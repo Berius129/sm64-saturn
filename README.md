@@ -11,7 +11,7 @@ the result in an emulator.
 ## Status
 
 - [x] Phase 0 – environment (SH-2 toolchain, Mednafen, asset extraction)
-- [ ] Phase 1 – libyaul 3D hello world running in Mednafen
+- [x] Phase 1 – libyaul 3D hello world running in Mednafen
 - [ ] Phase 2 – decomp built for PC as a visual reference
 - [ ] Phase 3 – game logic (Mario, collision, objects) running headless on SH-2
 - [ ] Phase 4 – VDP1/VDP2 renderer, first level
