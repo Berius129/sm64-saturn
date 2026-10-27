@@ -30,7 +30,7 @@ the result in an emulator.
 ## Setup (macOS, no admin needed)
 
 ```sh
-git clone --recursive https://github.com/<user>/sm64-saturn.git
+git clone --recursive https://github.com/Berius129/sm64-saturn.git
 cd sm64-saturn
 toolchain/build-sh2.sh        # expects the source tarballs in toolchain/src
 emu/build-emu.sh
