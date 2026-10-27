@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds a big-endian SH-2 bare-metal toolchain (binutils + gcc C/C++ + newlib) for Sega Saturn.
+# Builds a big-endian SH-2 bare-metal toolchain (binutils + gcc C/C++; libc comes from libyaul) for Sega Saturn.
 # Expects the source tarballs in toolchain/src. Re-running resumes: configured build dirs are reused.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -35,10 +35,6 @@ rm -rf "$BLD/gcc/$TARGET/libgcc"   # stale failed configure from a run without b
 "${MK[@]}" all-gcc all-target-libgcc
 "${MK[@]}" install-gcc install-target-libgcc
 
-echo "== newlib"
-rm -rf "$BLD/newlib"
-configure_once newlib "$SRC/newlib-4.4.0.20231231/configure" "${COMMON[@]}" --disable-newlib-supplied-syscalls --enable-newlib-nano-malloc
-"${MK[@]}"
-"${MK[@]}" install
+# No newlib: libyaul ships its own libc, and newlib's headers (sys/cdefs.h etc.) shadow it.
 
 echo "== DONE"; "$PREFIX/bin/$TARGET-gcc" --version | head -1

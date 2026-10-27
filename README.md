@@ -41,3 +41,11 @@ source yaul.env
 
 Mednafen expects the Saturn BIOS in `~/.mednafen/firmware/` as
 `mpr-17933.bin` (USA/EU) and `sega_101.bin` (JP).
+
+After the toolchain, build libyaul and its host tools:
+
+```sh
+source yaul.env
+(cd libyaul && gmake install-release)
+(cd libyaul/tools && gmake STRIP=true && gmake install STRIP=true)   # macOS strip lacks -s
+```
