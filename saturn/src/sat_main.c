@@ -1,0 +1,181 @@
+// Saturn entry point (libyaul side). Boots the decomp's game loop and, once per game frame,
+// prints Mario's state and how long the frame's logic took on the master SH-2.
+#include <yaul.h>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "sat_bridge.h"
+
+// LWRAM (1 MB, slower than HWRAM): the decomp's main memory pool lives here for now.
+#define POOL_START ((void *) 0x00200000)
+#define POOL_END ((void *) 0x00300000)
+
+// FRT at clock/128 ticks every ~4.77 us (NTSC 320 mode) and wraps after ~312 ms.
+#define FRT_TICK_NS 4768
+
+// N64 button bits (PR/os_cont.h)
+#define N64_A 0x8000
+#define N64_B 0x4000
+#define N64_Z 0x2000
+#define N64_START 0x1000
+#define N64_L 0x0020
+#define N64_R 0x0010
+#define N64_C_UP 0x0008
+#define N64_C_DOWN 0x0004
+#define N64_C_LEFT 0x0002
+#define N64_C_RIGHT 0x0001
+
+static smpc_peripheral_digital_t _digital;
+static uint32_t _frame;
+static uint32_t _work_ticks;
+static uint32_t _worst_ticks;
+static uint32_t _vblank_phase;
+
+static uint32_t _ticks_to_us(uint32_t ticks) {
+    return (ticks * FRT_TICK_NS) / 1000;
+}
+
+void sat_wait_vblank(void) {
+    // The game waits twice per frame; the first wait marks the end of the frame's work.
+    if (_vblank_phase == 0) {
+        _work_ticks = cpu_frt_count_get();
+        if (_work_ticks > _worst_ticks && _frame > 30) {
+            _worst_ticks = _work_ticks;
+        }
+    }
+
+    dbgio_flush();
+    vdp2_sync();
+    vdp2_sync_wait();
+
+    if (_vblank_phase == 1) {
+        cpu_frt_count_set(0);
+    }
+    _vblank_phase ^= 1;
+}
+
+void sat_read_pad(struct SatPad *pad) {
+    smpc_peripheral_process();
+    smpc_peripheral_digital_port(1, &_digital);
+
+    const uint16_t held = _digital.held.raw;
+
+    pad->button = 0;
+    pad->stick_x = 0;
+    pad->stick_y = 0;
+
+    if (held & PERIPHERAL_DIGITAL_A) pad->button |= N64_B;
+    if (held & PERIPHERAL_DIGITAL_B) pad->button |= N64_A;
+    if (held & PERIPHERAL_DIGITAL_C) pad->button |= N64_A;
+    if (held & PERIPHERAL_DIGITAL_X) pad->button |= N64_C_LEFT;
+    if (held & PERIPHERAL_DIGITAL_Y) pad->button |= N64_C_UP;
+    if (held & PERIPHERAL_DIGITAL_Z) pad->button |= N64_C_RIGHT;
+    if (held & PERIPHERAL_DIGITAL_L) pad->button |= N64_Z;
+    if (held & PERIPHERAL_DIGITAL_R) pad->button |= N64_R;
+    if (held & PERIPHERAL_DIGITAL_START) pad->button |= N64_START;
+
+    if (held & PERIPHERAL_DIGITAL_LEFT) pad->stick_x = -80;
+    if (held & PERIPHERAL_DIGITAL_RIGHT) pad->stick_x = 80;
+    if (held & PERIPHERAL_DIGITAL_UP) pad->stick_y = 80;
+    if (held & PERIPHERAL_DIGITAL_DOWN) pad->stick_y = -80;
+}
+
+void sat_end_frame(int level, int x, int y, int z, unsigned int action) {
+    const uint32_t us = _ticks_to_us(_work_ticks);
+
+    _frame++;
+
+    dbgio_puts("[H");
+    dbgio_printf("\n SM64 SATURN - FASE 3 (sin graficos)\n\n"
+                 " frame   %lu\n"
+                 " nivel   %i\n"
+                 " mario   x=%6i\n"
+                 "         y=%6i\n"
+                 "         z=%6i\n"
+                 " accion  0x%08X\n\n"
+                 " logica  %3lu.%01lu ms  (presupuesto 33.3)\n"
+                 " peor    %3lu.%01lu ms\n",
+                 _frame, level, x, y, z, action,
+                 us / 1000, (us % 1000) / 100,
+                 _ticks_to_us(_worst_ticks) / 1000, (_ticks_to_us(_worst_ticks) % 1000) / 100);
+}
+
+// Linker-provided bounds of the .cart section (sm64sat.x)
+extern uint8_t __cart_start[];
+extern uint8_t __cart_end[];
+
+#define FILELIST_ENTRY_COUNT 16
+
+static void _halt(const char *msg) {
+    dbgio_printf("\n ERROR: %s\n", msg);
+    dbgio_flush();
+    vdp2_sync();
+    vdp2_sync_wait();
+    while (true) {
+    }
+}
+
+// Copies CART.BIN from the CD into the DRAM cartridge.
+static void _load_cart_data(void) {
+    static cdfs_filelist_t filelist;
+
+    dram_cart_init();
+    if (dram_cart_id_get() != DRAM_CART_ID_4MIB) {
+        _halt("se necesita el cartucho de RAM de 4 MB");
+    }
+
+    cdfs_config_default_set();
+    cdfs_filelist_entry_t *const entries = cdfs_entries_alloc(FILELIST_ENTRY_COUNT);
+    cdfs_filelist_init(&filelist, entries, FILELIST_ENTRY_COUNT);
+    cdfs_filelist_root_read(&filelist);
+
+    for (uint32_t i = 0; i < filelist.entries_count; i++) {
+        const cdfs_filelist_entry_t *const e = &filelist.entries[i];
+
+        if (strcmp(e->name, "CART.BIN") != 0) {
+            continue;
+        }
+        if (e->size > (uint32_t) (__cart_end - __cart_start)) {
+            _halt("CART.BIN no coincide con el ejecutable");
+        }
+        dbgio_printf(" cargando CART.BIN (%lu KB)...\n", e->size / 1024);
+        dbgio_flush();
+        vdp2_sync();
+        vdp2_sync_wait();
+        if (cd_block_sectors_read(e->starting_fad, __cart_start, e->size) != 0) {
+            _halt("fallo al leer CART.BIN");
+        }
+        cpu_cache_purge();
+        return;
+    }
+    _halt("no se encontro CART.BIN en el CD");
+}
+
+static void _vblank_out_handler(void *work __unused) {
+    smpc_peripheral_intback_issue();
+}
+
+void user_init(void) {
+    cd_block_init();
+    smpc_peripheral_init();
+    vdp_sync_vblank_out_set(_vblank_out_handler, NULL);
+}
+
+int main(void) {
+    dbgio_init();
+    dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
+    dbgio_dev_font_load();
+
+    cpu_frt_init(CPU_FRT_CLOCK_DIV_128);
+    cpu_frt_count_set(0);
+
+    _load_cart_data();
+    dbgio_puts("[2J");
+
+    sm64_init_memory(POOL_START, POOL_END);
+    sm64_run();
+
+    return 0;
+}

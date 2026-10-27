@@ -1,0 +1,45 @@
+THIS_ROOT:=$(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))
+
+ifeq ($(strip $(YAUL_INSTALL_ROOT)),)
+  $(error Undefined YAUL_INSTALL_ROOT (install root directory))
+endif
+
+include $(YAUL_INSTALL_ROOT)/share/build.pre.mk
+
+
+BUILTIN_ASSETS=
+
+SH_PROGRAM:= sm64sat
+SH_SRCS:= \
+	src/sat_main.c \
+	src/stubs_auto.c
+
+# Decomp objects (built by build_objs.sh with the decomp's own headers), as an archive so the
+# linker only pulls in what the game actually reaches.
+LIBSM64:= $(THIS_ROOT)/obj/libsm64.a
+
+# Custom link script: adds the DRAM cart region (see sm64sat.x)
+SH_SPECS:= $(THIS_ROOT)/sm64sat.specs yaul-main.specs
+
+SH_CFLAGS+= -Os -I$(THIS_ROOT)/src
+SH_LDFLAGS+= -Wl,--start-group $(LIBSM64) -lyaul -lgcc -Wl,--end-group
+
+IP_VERSION:= V0.003
+IP_RELEASE_DATE:= 20261027
+IP_AREAS:= JTUBKAEL
+IP_PERIPHERALS:= JAMKST
+IP_TITLE:= SM64 SATURN TEST
+IP_MASTER_STACK_ADDR:= 0x06004000
+IP_SLAVE_STACK_ADDR:= 0x06001E00
+IP_1ST_READ_ADDR:= 0x06004000
+IP_1ST_READ_SIZE:= 0
+
+include $(YAUL_INSTALL_ROOT)/share/build.post.iso-cue.mk
+
+# Game data for the DRAM cart, loaded from CD by sat_main.c
+cd/CART.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
+	@printf -- "$(V_BEGIN_YELLOW)$(@F)$(V_END)\n"
+	$(ECHO)mkdir -p cd
+	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .cart=alloc,load,contents -j .cart $< $@
+
+pre-build-iso: cd/CART.BIN

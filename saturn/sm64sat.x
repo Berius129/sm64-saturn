@@ -1,0 +1,100 @@
+/* Generated from libyaul's yaul.x; adds the DRAM cart region. */
+/*
+ * Copyright (c)
+ * See LICENSE for details.
+ *
+ * Joe Fenton <jlfenton65@gmail.com>
+ * Israel Jacquez <mrkotfw@gmail.com>
+ */
+
+OUTPUT_FORMAT ("elf32-sh")
+OUTPUT_ARCH (sh)
+EXTERN (_start)
+ENTRY (_start)
+SEARCH_DIR ("$YAUL_INSTALL_ROOT/$YAUL_ARCH_SH_PREFIX/lib");
+
+MEMORY {
+  ram (Wx) : ORIGIN = 0x06004000, LENGTH = 0x000FC000
+  /* 4 MB DRAM cartridge, cached mirror */
+  cart (Wx) : ORIGIN = 0x02400000, LENGTH = 0x00400000
+}
+
+SECTIONS
+{
+  /* Big read-mostly game data (animations, models, level data) lives in the DRAM cart.
+   * COPY keeps it out of the 1st-read binary; the Makefile extracts it to CART.BIN and
+   * sat_main.c loads it from CD before starting the game. */
+  .cart ORIGIN (cart) (COPY) :
+  {
+     PROVIDE (___cart_start = .);
+     *libsm64.a:assets_*.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
+     . = ALIGN (2048);
+     PROVIDE (___cart_end = .);
+  } > cart
+
+  .text :
+  {
+     *(.text)
+     *(.text.*)
+     *(.gnu.linkonce.t.*)
+
+     INCLUDE ldscripts/yaul-c++.x
+
+     . = ALIGN (4);
+  }
+
+  .rodata :
+  {
+     . = ALIGN (16);
+
+     *(.rdata)
+     *(.rodata)
+     *(.rodata.*)
+     *(.gnu.linkonce.r.*)
+  }
+
+  .data :
+  {
+     . = ALIGN (16);
+
+     *(.data)
+     *(.data.*)
+     *(.gnu.linkonce.d.*)
+     SORT (CONSTRUCTORS)
+     *(.sdata)
+     *(.sdata.*)
+     *(.gnu.linkonce.s.*)
+  }
+
+  .bss :
+  {
+     . = ALIGN (16);
+     PROVIDE (___bss_start = .);
+
+     *(.bss)
+     *(.bss.*)
+     *(.gnu.linkonce.b.*)
+     *(.sbss)
+     *(.sbss.*)
+     *(.gnu.linkonce.sb.*)
+     *(.scommon)
+     *(COMMON)
+
+     . = ALIGN (16);
+     PROVIDE (___bss_end = .);
+  }
+
+  .uncached (0x20000000 | ___bss_end) : AT (___bss_end)
+  {
+     *(.uncached)
+     *(.uncached.*)
+
+     . = ALIGN (4);
+  }
+
+  /* Back to cached addresses */
+  ___end = ___bss_end + SIZEOF (.uncached);
+}

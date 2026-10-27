@@ -1,0 +1,170 @@
+// libultra replacement for the Saturn. Compiled with the decomp's headers and flags.
+// The game's thread 5 loop runs directly on the master SH-2; every other N64 thread,
+// the RSP and the VI are gone. Blocking waits resolve immediately, except the game
+// vblank queue, which waits for a real Saturn vblank (two per frame -> 30 fps).
+#include <ultra64.h>
+#include "game/main.h"
+#include "game/area.h"
+#include "game/level_update.h"
+#include "game/game_init.h"
+#include "sat_bridge.h"
+
+u64 osClockRate = 62500000;
+u32 osTvType = TV_TYPE_NTSC;
+OSViMode osViModeTable[56];
+
+static OSTime sTime;
+static u8 sEeprom[EEPROM_MAXBLOCKS * EEPROM_BLOCK_SIZE];
+
+void osCreateMesgQueue(OSMesgQueue *mq, OSMesg *msg, s32 count) {
+    mq->mtqueue = NULL;
+    mq->fullqueue = NULL;
+    mq->validCount = 0;
+    mq->first = 0;
+    mq->msgCount = count;
+    mq->msg = msg;
+}
+
+s32 osSendMesg(OSMesgQueue *mq, OSMesg msg, UNUSED s32 flag) {
+    if (mq == NULL || mq->validCount >= mq->msgCount) {
+        return -1;
+    }
+    mq->msg[(mq->first + mq->validCount) % mq->msgCount] = msg;
+    mq->validCount++;
+    return 0;
+}
+
+s32 osRecvMesg(OSMesgQueue *mq, OSMesg *msg, s32 flag) {
+    if (mq->validCount == 0) {
+        if (flag == OS_MESG_NOBLOCK) {
+            return -1;
+        }
+        if (mq == &gGameVblankQueue) {
+            sat_wait_vblank();
+        }
+        if (msg != NULL) {
+            *msg = NULL;
+        }
+        return 0;
+    }
+    if (msg != NULL) {
+        *msg = mq->msg[mq->first];
+    }
+    mq->first = (mq->first + 1) % mq->msgCount;
+    mq->validCount--;
+    return 0;
+}
+
+void osSetEventMesg(UNUSED OSEvent e, UNUSED OSMesgQueue *mq, UNUSED OSMesg msg) {
+}
+
+void osViSetEvent(UNUSED OSMesgQueue *mq, UNUSED OSMesg msg, UNUSED u32 retraceCount) {
+}
+
+// Threads: the game loop is called directly, nothing else is scheduled.
+void osCreateThread(UNUSED OSThread *t, UNUSED OSId id, UNUSED void (*entry)(void *), UNUSED void *arg,
+                    UNUSED void *sp, UNUSED OSPri pri) {
+}
+void osStartThread(UNUSED OSThread *t) {
+}
+void osSetThreadPri(UNUSED OSThread *t, UNUSED OSPri pri) {
+}
+
+// With NO_SEGMENTED_MEMORY, "ROM" addresses are plain pointers into RAM.
+s32 osPiStartDma(OSIoMesg *mb, UNUSED s32 pri, UNUSED s32 dir, u32 devAddr, void *vAddr, u32 nbytes,
+                 OSMesgQueue *mq) {
+    memcpy(vAddr, (void *) devAddr, nbytes);
+    osSendMesg(mq, (OSMesg) mb, OS_MESG_NOBLOCK);
+    return 0;
+}
+
+void osCreatePiManager(UNUSED OSPri pri, UNUSED OSMesgQueue *cmdQ, UNUSED OSMesg *cmdBuf,
+                       UNUSED s32 cmdMsgCnt) {
+}
+
+// Controllers: one pad on port 1, read through the bridge.
+s32 osContInit(UNUSED OSMesgQueue *mq, u8 *bitpattern, OSContStatus *status) {
+    *bitpattern = 1;
+    status[0].type = CONT_TYPE_NORMAL;
+    status[0].status = 0;
+    status[0].errnum = 0;
+    return 0;
+}
+
+s32 osContStartReadData(OSMesgQueue *mq) {
+    osSendMesg(mq, NULL, OS_MESG_NOBLOCK);
+    return 0;
+}
+
+void osContGetReadData(OSContPad *pad) {
+    struct SatPad p;
+
+    sat_read_pad(&p);
+    pad[0].button = p.button;
+    pad[0].stick_x = p.stick_x;
+    pad[0].stick_y = p.stick_y;
+    pad[0].errnum = 0;
+}
+
+// EEPROM: kept in RAM for now (no backup memory yet).
+s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
+    return EEPROM_TYPE_4K;
+}
+
+s32 osEepromLongRead(UNUSED OSMesgQueue *mq, u8 address, u8 *buffer, int nbytes) {
+    memcpy(buffer, sEeprom + address * EEPROM_BLOCK_SIZE, nbytes);
+    return 0;
+}
+
+s32 osEepromLongWrite(UNUSED OSMesgQueue *mq, u8 address, u8 *buffer, int nbytes) {
+    memcpy(sEeprom + address * EEPROM_BLOCK_SIZE, buffer, nbytes);
+    return 0;
+}
+
+OSTime osGetTime(void) {
+    return sTime;
+}
+
+void osSetTime(OSTime time) {
+    sTime = time;
+}
+
+// Video: one call per frame, used as the per-frame hook.
+void osViSwapBuffer(UNUSED void *vaddr) {
+    struct MarioState *m = &gMarioStates[0];
+
+    sTime += osClockRate / 30 * 3 / 4; // CPU count ticks at 3/4 of the clock rate
+    sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action);
+}
+
+void osViSetMode(UNUSED OSViMode *mode) {
+}
+void osViSetSpecialFeatures(UNUSED u32 func) {
+}
+void osViBlack(UNUSED u8 active) {
+}
+void osCreateViManager(UNUSED OSPri pri) {
+}
+
+// RSP: display lists are built but not executed yet (renderer is Phase 4).
+void osSpTaskLoad(UNUSED OSTask *task) {
+}
+void osSpTaskStartGo(UNUSED OSTask *task) {
+}
+void osSpTaskYield(void) {
+}
+OSYieldResult osSpTaskYielded(UNUSED OSTask *task) {
+    return 0;
+}
+
+void osInitialize(void) {
+}
+void osInvalDCache(UNUSED void *vaddr, UNUSED size_t nbytes) {
+}
+void osWritebackDCacheAll(void) {
+}
+void osMapTLB(UNUSED s32 index, UNUSED OSPageMask pm, UNUSED void *vaddr, UNUSED u32 evenpaddr,
+              UNUSED u32 oddpaddr, UNUSED s32 asid) {
+}
+void osUnmapTLBAll(void) {
+}

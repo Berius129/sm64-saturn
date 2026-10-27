@@ -28,3 +28,9 @@ saturn/obj/
 saturn/obj-os/
 saturn/probe-out/
 saturn/logic.o
+saturn/build/
+saturn/cd/
+saturn/undef_raw.txt
+saturn/provided.txt
+saturn/undefined-cat.txt
+emu/last-run.log

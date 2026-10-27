@@ -1,0 +1,40 @@
+#!/bin/bash
+# Compiles decomp game logic + the data Castle Grounds needs into SH-2 objects (saturn/obj/).
+# Run saturn/gen_assets.sh first.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CC="$ROOT/toolchain/sh2/bin/sh-elf-gcc"
+OUT="$ROOT/saturn/obj"
+cd "$ROOT/sm64"
+
+CFLAGS=(-c -Os -m2 -fsigned-char -std=gnu90 -nostdinc -fno-builtin -w -ffunction-sections -fdata-sections
+  -DTARGET_N64 -D_LANGUAGE_C -DVERSION_US=1 -DF3D_OLD=1 -DNON_MATCHING=1 -DAVOID_UB=1 -D_FINALROM=1
+  -DNO_SEGMENTED_MEMORY
+  -I../saturn/src -Iinclude -Ibuild/us -Ibuild/us/include -Isrc -I. -Iinclude/libc)
+
+LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' | sort)
+# libultra pieces that are plain C
+ULTRA="lib/src/guMtxF2L.c lib/src/guNormalize.c lib/src/guOrthoF.c lib/src/guPerspectiveF.c
+  lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c lib/src/math/sinf.c lib/src/math/cosf.c"
+# Saturn layer files built against the decomp headers
+SATURN=$(ls ../saturn/src/sm64_*.c)
+DATA="data/behavior_data.c levels/scripts.c levels/menu/script.c
+  levels/castle_grounds/leveldata.c levels/castle_grounds/script.c levels/castle_grounds/geo.c
+  actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
+  actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c
+  bin/segment2.c bin/outside.c build/us-notex/bin/water_skybox.c
+  build/us/assets/mario_anim_data.c build/us/assets/demo_data.c"
+
+mkdir -p "$OUT"
+fail=0
+for f in $LOGIC $ULTRA $SATURN $DATA; do
+    g="${f#build/us/}"; g="${g#build/us-notex/}"; g="${g#../saturn/}"
+    o="$OUT/$(echo "$g" | tr / _ | sed 's/\.c$/.o/')"
+    [ "$o" -nt "$f" ] && continue
+    extra=(); case " $(echo $DATA) " in *" $f "*) extra=(-Ibuild/us-notex);; esac
+    "$CC" ${extra[@]+"${extra[@]}"} "${CFLAGS[@]}" "$f" -o "$o" 2>> "$OUT/errors.log" || { echo "FAIL $f"; fail=$((fail+1)); }
+done
+echo "failures: $fail"
+
+rm -f "$OUT/libsm64.a"
+"$ROOT/toolchain/sh2/bin/sh-elf-ar" rcs "$OUT/libsm64.a" "$OUT"/*.o
