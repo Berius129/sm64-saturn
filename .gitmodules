@@ -1,0 +1,6 @@
+[submodule "sm64"]
+	path = sm64
+	url = https://github.com/n64decomp/sm64.git
+[submodule "libyaul"]
+	path = libyaul
+	url = https://github.com/yaul-org/libyaul.git

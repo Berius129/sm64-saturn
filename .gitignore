@@ -1,0 +1,25 @@
+# Copyrighted material — never commit
+*.z64
+*.n64
+*.v64
+*.bin
+*.iso
+*.cue
+*.img
+*.ccd
+*.sub
+Super Mario 64 (USA)/
+Sega Saturn Bios*/
+
+# Toolchain / emulator sources and build outputs
+toolchain/src/
+toolchain/build/
+toolchain/sh2/
+toolchain/host-src/
+toolchain/host/
+toolchain/build.log
+emu/src/
+emu/local/
+emu/build.log
+
+.DS_Store
