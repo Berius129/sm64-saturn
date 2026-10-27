@@ -13,6 +13,8 @@ struct SatPad {
 void sat_wait_vblank(void);
 void sat_read_pad(struct SatPad *pad);
 void sat_end_frame(int level, int x, int y, int z, unsigned int action);
+// Boot diagnostics: shows the last step reached on screen (waits one vblank).
+void sat_mark(const char *step);
 
 // Decomp side (sm64_init.c)
 void sm64_init_memory(void *poolStart, void *poolEnd);

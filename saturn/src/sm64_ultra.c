@@ -84,6 +84,7 @@ void osCreatePiManager(UNUSED OSPri pri, UNUSED OSMesgQueue *cmdQ, UNUSED OSMesg
 
 // Controllers: one pad on port 1, read through the bridge.
 s32 osContInit(UNUSED OSMesgQueue *mq, u8 *bitpattern, OSContStatus *status) {
+    sat_mark("osContInit");
     *bitpattern = 1;
     status[0].type = CONT_TYPE_NORMAL;
     status[0].status = 0;
@@ -92,6 +93,12 @@ s32 osContInit(UNUSED OSMesgQueue *mq, u8 *bitpattern, OSContStatus *status) {
 }
 
 s32 osContStartReadData(OSMesgQueue *mq) {
+    static int sCalls;
+
+    if (sCalls < 3) {
+        sCalls++;
+        sat_mark("inicio de frame");
+    }
     osSendMesg(mq, NULL, OS_MESG_NOBLOCK);
     return 0;
 }
@@ -108,6 +115,7 @@ void osContGetReadData(OSContPad *pad) {
 
 // EEPROM: kept in RAM for now (no backup memory yet).
 s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
+    sat_mark("osEepromProbe");
     return EEPROM_TYPE_4K;
 }
 
@@ -150,6 +158,12 @@ void osCreateViManager(UNUSED OSPri pri) {
 void osSpTaskLoad(UNUSED OSTask *task) {
 }
 void osSpTaskStartGo(UNUSED OSTask *task) {
+    static int sCalls;
+
+    if (sCalls < 3) {
+        sCalls++;
+        sat_mark("display list lista");
+    }
 }
 void osSpTaskYield(void) {
 }

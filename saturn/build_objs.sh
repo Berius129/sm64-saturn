@@ -18,7 +18,7 @@ ULTRA="lib/src/guMtxF2L.c lib/src/guNormalize.c lib/src/guOrthoF.c lib/src/guPer
   lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c lib/src/math/sinf.c lib/src/math/cosf.c"
 # Saturn layer files built against the decomp headers
 SATURN=$(ls ../saturn/src/sm64_*.c)
-DATA="data/behavior_data.c levels/scripts.c levels/menu/script.c
+DATA="data/behavior_data.c levels/scripts.c
   levels/castle_grounds/leveldata.c levels/castle_grounds/script.c levels/castle_grounds/geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
   actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c

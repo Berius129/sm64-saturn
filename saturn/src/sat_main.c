@@ -37,7 +37,20 @@ static uint32_t _ticks_to_us(uint32_t ticks) {
     return (ticks * FRT_TICK_NS) / 1000;
 }
 
+void sat_mark(const char *step) {
+    static uint32_t n;
+
+    dbgio_printf("\x1b[%lu;2H %02lu %s          ", 14 + (n % 10), n, step);
+    n++;
+    dbgio_flush();
+    vdp2_sync();
+    vdp2_sync_wait();
+}
+
 void sat_wait_vblank(void) {
+    static uint32_t waits;
+
+    dbgio_printf("\x1b[24;2H vblank waits: %lu", ++waits);
     // The game waits twice per frame; the first wait marks the end of the frame's work.
     if (_vblank_phase == 0) {
         _work_ticks = cpu_frt_count_get();
@@ -87,7 +100,7 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action) {
 
     _frame++;
 
-    dbgio_puts("[H");
+    dbgio_puts("\x1b[H");
     dbgio_printf("\n SM64 SATURN - FASE 3 (sin graficos)\n\n"
                  " frame   %lu\n"
                  " nivel   %i\n"
@@ -115,6 +128,17 @@ static void _halt(const char *msg) {
     vdp2_sync_wait();
     while (true) {
     }
+}
+
+// Runs when the game executes a stubbed level script (see gen_stubs.py).
+int sat_stub_script(short arg, int reg) {
+    extern const char *const sat_stub_names[];
+    static char msg[96];
+
+    snprintf(msg, sizeof(msg), "se ejecuto el script stub %s (reg=%i)", sat_stub_names[arg], reg);
+    dbgio_puts("\x1b[2J");
+    _halt(msg);
+    return 0;
 }
 
 // Copies CART.BIN from the CD into the DRAM cartridge.
@@ -161,6 +185,11 @@ void user_init(void) {
     cd_block_init();
     smpc_peripheral_init();
     vdp_sync_vblank_out_set(_vblank_out_handler, NULL);
+
+    vdp2_tvmd_display_res_set(VDP2_TVMD_INTERLACE_NONE, VDP2_TVMD_HORZ_NORMAL_A, VDP2_TVMD_VERT_240);
+    vdp2_scrn_back_color_set(VDP2_VRAM_ADDR(3, 0x01FFFE), RGB1555(1, 0, 0, 8));
+    vdp2_tvmd_display_set();
+    vdp2_sync();
 }
 
 int main(void) {
@@ -172,9 +201,11 @@ int main(void) {
     cpu_frt_count_set(0);
 
     _load_cart_data();
-    dbgio_puts("[2J");
+    dbgio_puts("\x1b[2J");
+    sat_mark("cart ok");
 
     sm64_init_memory(POOL_START, POOL_END);
+    sat_mark("memoria ok");
     sm64_run();
 
     return 0;

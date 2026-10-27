@@ -15,5 +15,8 @@ const LevelScript level_script_entry[] = {
     SLEEP(/*frames*/ 2),
     BLACKOUT(/*active*/ FALSE),
     SET_REG(/*value*/ LEVEL_CASTLE_GROUNDS),
-    EXIT_AND_EXECUTE(/*seg*/ 0x15, _scriptsSegmentRomStart, _scriptsSegmentRomEnd, level_main_scripts_entry),
+    // EXECUTE (not EXIT_AND_EXECUTE): this is the root script, so it must push a stack frame
+    // for the EXITs inside level_main_scripts_entry to return to.
+    EXECUTE(/*seg*/ 0x15, _scriptsSegmentRomStart, _scriptsSegmentRomEnd, level_main_scripts_entry),
+    JUMP(/*target*/ level_script_entry),
 };

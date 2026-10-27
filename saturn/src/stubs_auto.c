@@ -19,23 +19,7 @@ int gdm_gettestdl(void) { return 0; }
 int gdm_init(void) { return 0; }
 int gdm_maketestdl(void) { return 0; }
 int gdm_setup(void) { return 0; }
-int geo_menu_act_selector_strings(void) { return 0; }
-int geo_menu_copy_button(void) { return 0; }
-int geo_menu_erase_button(void) { return 0; }
-int geo_menu_file_button(void) { return 0; }
-int geo_menu_file_select_strings_and_menu_cursor(void) { return 0; }
-int geo_menu_generic_button(void) { return 0; }
-int geo_menu_mario_new_button(void) { return 0; }
-int geo_menu_mario_new_button_fade(void) { return 0; }
-int geo_menu_mario_save_button(void) { return 0; }
-int geo_menu_mario_save_button_fade(void) { return 0; }
-int geo_menu_score_button(void) { return 0; }
-int geo_menu_sound_button(void) { return 0; }
 int get_current_background_music(void) { return 0; }
-int lvl_init_act_selector_values_and_stars(void) { return 0; }
-int lvl_init_menu_values_and_cursor_pos(void) { return 0; }
-int lvl_update_obj_and_load_act_button_actions(void) { return 0; }
-int lvl_update_obj_and_load_file_selected(void) { return 0; }
 int play_course_clear(void) { return 0; }
 int play_dialog_sound(void) { return 0; }
 int play_music(void) { return 0; }
@@ -259,40 +243,6 @@ unsigned char koopa_with_shell_geo[64] __attribute__((aligned(8)));
 unsigned char koopa_without_shell_geo[64] __attribute__((aligned(8)));
 unsigned char lakitu_enemy_seg5_anims_050144D4[64] __attribute__((aligned(8)));
 unsigned char lava_bubble_ptr_0B006020[64] __attribute__((aligned(8)));
-unsigned char level_bbh_entry[64] __attribute__((aligned(8)));
-unsigned char level_bitdw_entry[64] __attribute__((aligned(8)));
-unsigned char level_bitfs_entry[64] __attribute__((aligned(8)));
-unsigned char level_bits_entry[64] __attribute__((aligned(8)));
-unsigned char level_bob_entry[64] __attribute__((aligned(8)));
-unsigned char level_bowser_1_entry[64] __attribute__((aligned(8)));
-unsigned char level_bowser_2_entry[64] __attribute__((aligned(8)));
-unsigned char level_bowser_3_entry[64] __attribute__((aligned(8)));
-unsigned char level_castle_courtyard_entry[64] __attribute__((aligned(8)));
-unsigned char level_castle_inside_entry[64] __attribute__((aligned(8)));
-unsigned char level_ccm_entry[64] __attribute__((aligned(8)));
-unsigned char level_cotmc_entry[64] __attribute__((aligned(8)));
-unsigned char level_ddd_entry[64] __attribute__((aligned(8)));
-unsigned char level_ending_entry[64] __attribute__((aligned(8)));
-unsigned char level_hmc_entry[64] __attribute__((aligned(8)));
-unsigned char level_intro_entry_4[64] __attribute__((aligned(8)));
-unsigned char level_intro_mario_head_dizzy[64] __attribute__((aligned(8)));
-unsigned char level_intro_mario_head_regular[64] __attribute__((aligned(8)));
-unsigned char level_intro_splash_screen[64] __attribute__((aligned(8)));
-unsigned char level_jrb_entry[64] __attribute__((aligned(8)));
-unsigned char level_lll_entry[64] __attribute__((aligned(8)));
-unsigned char level_pss_entry[64] __attribute__((aligned(8)));
-unsigned char level_rr_entry[64] __attribute__((aligned(8)));
-unsigned char level_sa_entry[64] __attribute__((aligned(8)));
-unsigned char level_sl_entry[64] __attribute__((aligned(8)));
-unsigned char level_ssl_entry[64] __attribute__((aligned(8)));
-unsigned char level_thi_entry[64] __attribute__((aligned(8)));
-unsigned char level_totwc_entry[64] __attribute__((aligned(8)));
-unsigned char level_ttc_entry[64] __attribute__((aligned(8)));
-unsigned char level_ttm_entry[64] __attribute__((aligned(8)));
-unsigned char level_vcutm_entry[64] __attribute__((aligned(8)));
-unsigned char level_wdw_entry[64] __attribute__((aligned(8)));
-unsigned char level_wf_entry[64] __attribute__((aligned(8)));
-unsigned char level_wmotr_entry[64] __attribute__((aligned(8)));
 unsigned char lll_dl_lava_floor[64] __attribute__((aligned(8)));
 unsigned char lll_dl_lavafall_volcano[64] __attribute__((aligned(8)));
 unsigned char lll_movtex_tris_lava_floor[64] __attribute__((aligned(8)));
@@ -317,7 +267,6 @@ unsigned char lll_seg7_trajectory_0702856C[64] __attribute__((aligned(8)));
 unsigned char lll_seg7_trajectory_07028660[64] __attribute__((aligned(8)));
 unsigned char mad_piano_geo[64] __attribute__((aligned(8)));
 unsigned char mad_piano_seg5_anims_05009B14[64] __attribute__((aligned(8)));
-unsigned char main_menu_seg7_collision[64] __attribute__((aligned(8)));
 unsigned char manta_seg5_anims_05008EB4[64] __attribute__((aligned(8)));
 unsigned char manta_seg5_geo_05008D14[64] __attribute__((aligned(8)));
 unsigned char menu_font_lut[64] __attribute__((aligned(8)));
@@ -525,3 +474,75 @@ unsigned char wiggler_seg5_anims_0500EC8C[64] __attribute__((aligned(8)));
 unsigned char wooden_post_geo[64] __attribute__((aligned(8)));
 unsigned char yellow_sphere_geo[64] __attribute__((aligned(8)));
 unsigned char yoshi_egg_geo[64] __attribute__((aligned(8)));
+
+int sat_stub_script(short arg, int reg);
+const unsigned int level_bbh_entry[2] = { 0x11080000u | 0, (unsigned int) sat_stub_script };
+const unsigned int level_bitdw_entry[2] = { 0x11080000u | 1, (unsigned int) sat_stub_script };
+const unsigned int level_bitfs_entry[2] = { 0x11080000u | 2, (unsigned int) sat_stub_script };
+const unsigned int level_bits_entry[2] = { 0x11080000u | 3, (unsigned int) sat_stub_script };
+const unsigned int level_bob_entry[2] = { 0x11080000u | 4, (unsigned int) sat_stub_script };
+const unsigned int level_bowser_1_entry[2] = { 0x11080000u | 5, (unsigned int) sat_stub_script };
+const unsigned int level_bowser_2_entry[2] = { 0x11080000u | 6, (unsigned int) sat_stub_script };
+const unsigned int level_bowser_3_entry[2] = { 0x11080000u | 7, (unsigned int) sat_stub_script };
+const unsigned int level_castle_courtyard_entry[2] = { 0x11080000u | 8, (unsigned int) sat_stub_script };
+const unsigned int level_castle_inside_entry[2] = { 0x11080000u | 9, (unsigned int) sat_stub_script };
+const unsigned int level_ccm_entry[2] = { 0x11080000u | 10, (unsigned int) sat_stub_script };
+const unsigned int level_cotmc_entry[2] = { 0x11080000u | 11, (unsigned int) sat_stub_script };
+const unsigned int level_ddd_entry[2] = { 0x11080000u | 12, (unsigned int) sat_stub_script };
+const unsigned int level_ending_entry[2] = { 0x11080000u | 13, (unsigned int) sat_stub_script };
+const unsigned int level_hmc_entry[2] = { 0x11080000u | 14, (unsigned int) sat_stub_script };
+const unsigned int level_intro_entry_4[2] = { 0x11080000u | 15, (unsigned int) sat_stub_script };
+const unsigned int level_intro_mario_head_dizzy[2] = { 0x11080000u | 16, (unsigned int) sat_stub_script };
+const unsigned int level_intro_mario_head_regular[2] = { 0x11080000u | 17, (unsigned int) sat_stub_script };
+const unsigned int level_intro_splash_screen[2] = { 0x11080000u | 18, (unsigned int) sat_stub_script };
+const unsigned int level_jrb_entry[2] = { 0x11080000u | 19, (unsigned int) sat_stub_script };
+const unsigned int level_lll_entry[2] = { 0x11080000u | 20, (unsigned int) sat_stub_script };
+const unsigned int level_pss_entry[2] = { 0x11080000u | 21, (unsigned int) sat_stub_script };
+const unsigned int level_rr_entry[2] = { 0x11080000u | 22, (unsigned int) sat_stub_script };
+const unsigned int level_sa_entry[2] = { 0x11080000u | 23, (unsigned int) sat_stub_script };
+const unsigned int level_sl_entry[2] = { 0x11080000u | 24, (unsigned int) sat_stub_script };
+const unsigned int level_ssl_entry[2] = { 0x11080000u | 25, (unsigned int) sat_stub_script };
+const unsigned int level_thi_entry[2] = { 0x11080000u | 26, (unsigned int) sat_stub_script };
+const unsigned int level_totwc_entry[2] = { 0x11080000u | 27, (unsigned int) sat_stub_script };
+const unsigned int level_ttc_entry[2] = { 0x11080000u | 28, (unsigned int) sat_stub_script };
+const unsigned int level_ttm_entry[2] = { 0x11080000u | 29, (unsigned int) sat_stub_script };
+const unsigned int level_vcutm_entry[2] = { 0x11080000u | 30, (unsigned int) sat_stub_script };
+const unsigned int level_wdw_entry[2] = { 0x11080000u | 31, (unsigned int) sat_stub_script };
+const unsigned int level_wf_entry[2] = { 0x11080000u | 32, (unsigned int) sat_stub_script };
+const unsigned int level_wmotr_entry[2] = { 0x11080000u | 33, (unsigned int) sat_stub_script };
+const char *const sat_stub_names[] = {
+    "level_bbh_entry",
+    "level_bitdw_entry",
+    "level_bitfs_entry",
+    "level_bits_entry",
+    "level_bob_entry",
+    "level_bowser_1_entry",
+    "level_bowser_2_entry",
+    "level_bowser_3_entry",
+    "level_castle_courtyard_entry",
+    "level_castle_inside_entry",
+    "level_ccm_entry",
+    "level_cotmc_entry",
+    "level_ddd_entry",
+    "level_ending_entry",
+    "level_hmc_entry",
+    "level_intro_entry_4",
+    "level_intro_mario_head_dizzy",
+    "level_intro_mario_head_regular",
+    "level_intro_splash_screen",
+    "level_jrb_entry",
+    "level_lll_entry",
+    "level_pss_entry",
+    "level_rr_entry",
+    "level_sa_entry",
+    "level_sl_entry",
+    "level_ssl_entry",
+    "level_thi_entry",
+    "level_totwc_entry",
+    "level_ttc_entry",
+    "level_ttm_entry",
+    "level_vcutm_entry",
+    "level_wdw_entry",
+    "level_wf_entry",
+    "level_wmotr_entry",
+};
