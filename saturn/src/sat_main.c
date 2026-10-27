@@ -8,8 +8,10 @@
 
 #include "sat_bridge.h"
 
-// LWRAM (1 MB, slower than HWRAM): the decomp's main memory pool lives here for now.
-#define POOL_START ((void *) 0x00200000)
+// LWRAM (1 MB, slower than HWRAM): the decomp's main memory pool takes what the .lwram
+// section (sm64sat.x) leaves.
+extern uint8_t __lwram_end[];
+#define POOL_START ((void *) __lwram_end)
 #define POOL_END ((void *) 0x00300000)
 
 // FRT at clock/128 ticks every ~4.77 us (NTSC 320 mode) and wraps after ~312 ms.
@@ -33,6 +35,18 @@ static uint32_t _work_ticks;
 static uint32_t _worst_ticks;
 static uint32_t _vblank_phase;
 
+// Test mode (build with AUTOPLAY=1): while a dialog is open, press A every second so the intro
+// plays through unattended.
+#ifndef SAT_AUTOPLAY
+#define SAT_AUTOPLAY 0
+#endif
+static int _dialog_open;
+
+// Full debug text (frame info, boot markers, profile) only when built with DEBUG_TEXT=1
+#ifndef SAT_DEBUG_TEXT
+#define SAT_DEBUG_TEXT 0
+#endif
+
 static uint32_t _ticks_to_us(uint32_t ticks) {
     return (ticks * FRT_TICK_NS) / 1000;
 }
@@ -44,7 +58,10 @@ unsigned short sat_ticks(void) {
 // Averages per frame over the report window, drawn below the frame info.
 void sat_show_profile(const char *const *names, const unsigned int *ticks, const unsigned int *calls,
                       int count, int frames) {
-    dbgio_printf("\x1b[14;1H perfil (promedio por frame, %i frames)\n", frames);
+    if (!SAT_DEBUG_TEXT) {
+        return;
+    }
+    dbgio_printf("\x1b[19;1H perfil (promedio por frame, %i frames)\n", frames);
     for (int i = 0; i < count; i++) {
         const uint32_t us = _ticks_to_us(ticks[i] / frames);
         dbgio_printf(" %-14s %3lu.%01lu ms  %5u llamadas\n", names[i], us / 1000, (us % 1000) / 100,
@@ -55,6 +72,9 @@ void sat_show_profile(const char *const *names, const unsigned int *ticks, const
 void sat_mark(const char *step) {
     static uint32_t n;
 
+    if (!SAT_DEBUG_TEXT && _frame > 0) {
+        return;
+    }
     dbgio_printf("\x1b[%lu;32H%02lu %-8.8s", 3 + (n % 8), n, step);
     n++;
     dbgio_flush();
@@ -101,32 +121,53 @@ void sat_read_pad(struct SatPad *pad) {
     if (held & PERIPHERAL_DIGITAL_R) pad->button |= N64_R;
     if (held & PERIPHERAL_DIGITAL_START) pad->button |= N64_START;
 
+    if (SAT_AUTOPLAY && _dialog_open && (_frame % 30) < 2) pad->button |= N64_A;
+
     if (held & PERIPHERAL_DIGITAL_LEFT) pad->stick_x = -80;
     if (held & PERIPHERAL_DIGITAL_RIGHT) pad->stick_x = 80;
     if (held & PERIPHERAL_DIGITAL_UP) pad->stick_y = 80;
     if (held & PERIPHERAL_DIGITAL_DOWN) pad->stick_y = -80;
 }
 
+extern int sat_render_stats[12];
+
 void sat_end_frame(int level, int x, int y, int z, unsigned int action, int actionArg, int camCutscene,
                    int dialog) {
     const uint32_t us = _ticks_to_us(_work_ticks);
 
     _frame++;
+    _dialog_open = dialog >= 0;
+
+    if (!SAT_DEBUG_TEXT) {
+        // One compact line so the scene stays visible
+        if (_frame == 1) {
+            dbgio_puts("\x1b[2J");
+        }
+        dbgio_printf("\x1b[H f%-5lu %3lu.%01lums tris %-4i dib %-4i", _frame, us / 1000, (us % 1000) / 100,
+                     sat_render_stats[0], sat_render_stats[3]);
+        return;
+    }
 
     dbgio_puts("\x1b[H");
-    dbgio_printf("\n SM64 SATURN - FASE 3 (sin graficos)\n\n"
+    dbgio_printf("\n SM64 SATURN - FASE 4 (depuracion)\n\n"
                  " frame   %lu\n"
                  " nivel   %i\n"
                  " mario   x=%6i\n"
                  "         y=%6i\n"
                  "         z=%6i\n"
-                 " accion  0x%08X arg %i\n"
-                 " camara  cinematica %i   dialogo %i\n"
+                 " accion  0x%08X arg %i   \n"
+                 " camara  cinematica %3i  dialogo %3i\n"
                  " logica  %3lu.%01lu ms  (presupuesto 33.3)\n"
-                 " peor    %3lu.%01lu ms\n",
+                 " peor    %3lu.%01lu ms\n"
+                 " tris %4i atras %4i fuera %4i dib %4i\n"
+                 " cam   %6i %6i %6i    \n"
+                 " foco  %6i %6i %6i    \n",
                  _frame, level, x, y, z, action, actionArg, camCutscene, dialog,
                  us / 1000, (us % 1000) / 100,
-                 _ticks_to_us(_worst_ticks) / 1000, (_ticks_to_us(_worst_ticks) % 1000) / 100);
+                 _ticks_to_us(_worst_ticks) / 1000, (_ticks_to_us(_worst_ticks) % 1000) / 100,
+                 sat_render_stats[0], sat_render_stats[1], sat_render_stats[2], sat_render_stats[3],
+                 sat_render_stats[4], sat_render_stats[5], sat_render_stats[6],
+                 sat_render_stats[8], sat_render_stats[9], sat_render_stats[10]);
 }
 
 // Linker-provided bounds of the .cart section (sm64sat.x)
@@ -202,6 +243,7 @@ void user_init(void) {
 
     vdp2_tvmd_display_res_set(VDP2_TVMD_INTERLACE_NONE, VDP2_TVMD_HORZ_NORMAL_A, VDP2_TVMD_VERT_240);
     vdp2_scrn_back_color_set(VDP2_VRAM_ADDR(3, 0x01FFFE), RGB1555(1, 0, 0, 8));
+    sat_render_init();
     vdp2_tvmd_display_set();
     vdp2_sync();
 }

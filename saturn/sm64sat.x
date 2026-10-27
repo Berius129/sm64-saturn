@@ -17,6 +17,8 @@ MEMORY {
   ram (Wx) : ORIGIN = 0x06004000, LENGTH = 0x000FC000
   /* 4 MB DRAM cartridge, cached mirror */
   cart (Wx) : ORIGIN = 0x02400000, LENGTH = 0x00400000
+  /* Low work RAM: slower than HWRAM and not reachable by SCU DMA */
+  lwram (Wx) : ORIGIN = 0x00200000, LENGTH = 0x00100000
 }
 
 SECTIONS
@@ -34,6 +36,15 @@ SECTIONS
      . = ALIGN (2048);
      PROVIDE (___cart_end = .);
   } > cart
+
+  /* Big zero-initialized buffers that never go through SCU DMA. The decomp's main memory
+   * pool starts at ___lwram_end (sat_main.c). */
+  .lwram (NOLOAD) :
+  {
+     *(.lwram .lwram.*)
+     . = ALIGN (16);
+     PROVIDE (___lwram_end = .);
+  } > lwram
 
   .text :
   {

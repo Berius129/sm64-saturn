@@ -12,6 +12,7 @@ BUILTIN_ASSETS=
 SH_PROGRAM:= sm64sat
 SH_SRCS:= \
 	src/sat_main.c \
+	src/sat_render.c \
 	src/stubs_auto.c
 
 # Decomp objects (built by build_objs.sh with the decomp's own headers), as an archive so the
@@ -21,7 +22,9 @@ LIBSM64:= $(THIS_ROOT)/obj/libsm64.a
 # Custom link script: adds the DRAM cart region (see sm64sat.x)
 SH_SPECS:= $(THIS_ROOT)/sm64sat.specs yaul-main.specs
 
-SH_CFLAGS+= -Os -I$(THIS_ROOT)/src
+AUTOPLAY?= 0
+DEBUG_TEXT?= 0
+SH_CFLAGS+= -Os -I$(THIS_ROOT)/src -DSAT_AUTOPLAY=$(AUTOPLAY) -DSAT_DEBUG_TEXT=$(DEBUG_TEXT)
 PROFILE_WRAPS:= update_objects execute_mario_action update_camera find_floor find_wall_collisions \
 	find_ceil load_object_collision_model geo_process_root
 SH_LDFLAGS+= $(foreach f,$(PROFILE_WRAPS),-Wl,--wrap=$(f))

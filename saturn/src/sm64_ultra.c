@@ -143,8 +143,11 @@ void osSetTime(OSTime time) {
 // Video: one call per frame, used as the per-frame hook.
 void osViSwapBuffer(UNUSED void *vaddr) {
     struct MarioState *m = &gMarioStates[0];
+    struct SatScene scene;
 
     sTime += osClockRate / 30 * 3 / 4; // CPU count ticks at 3/4 of the clock rate
+    sm64_export_scene(&scene);
+    sat_render_scene(&scene);
     sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action, m->actionArg,
                   gCamera != NULL ? gCamera->cutscene : -1, gDialogID);
 }
