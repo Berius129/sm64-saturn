@@ -24,3 +24,7 @@ emu/build.log
 
 .DS_Store
 examples/
+saturn/obj/
+saturn/obj-os/
+saturn/probe-out/
+saturn/logic.o
