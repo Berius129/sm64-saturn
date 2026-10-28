@@ -32,8 +32,10 @@ for f in $LOGIC $ULTRA $SATURN $DATA; do
     g="${f#build/us/}"; g="${g#build/us-notex/}"; g="${g#../saturn/}"
     o="$OUT/$(echo "$g" | tr / _ | sed 's/\.c$/.o/')"
     [ "$o" -nt "$f" ] && continue
-    extra=() # logic-only builds used -Ibuild/us-notex here (1-byte textures)
-    "$CC" ${extra[@]+"${extra[@]}"} "${CFLAGS[@]}" "$f" -o "$o" 2>> "$OUT/errors.log" \
+    extra=()
+    # Hot Saturn-side code: optimize for speed (the rest stays -Os to fit in HWRAM)
+    case "$f" in */sm64_gfx.c|*/sm64_softfloat.c) extra=(-O2);; esac
+    "$CC" "${CFLAGS[@]}" ${extra[@]+"${extra[@]}"} "$f" -o "$o" 2>> "$OUT/errors.log" \
         || { echo "FAIL $f"; rm -f "$o"; fail=$((fail+1)); }
 done
 echo "failures: $fail"

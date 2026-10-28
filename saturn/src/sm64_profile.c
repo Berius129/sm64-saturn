@@ -26,14 +26,21 @@ enum {
     P_MTX_RZXY,
     P_EXPORT,    // our display list interpreter (sm64_gfx.c)
     P_VDP1,      // sort + texture cache + VDP1 command list (sat_render.c)
+    P_GFX_VTX,   // inside export dl (calls column = commands / vertices / tris / tiles)
+    P_GFX_TRI,
+    P_GFX_MTX,
+    P_GFX_TILES,
     P_COUNT
 };
 
 static const char *const sNames[P_COUNT] = {
     "logica", "render N64", " objetos", "  mario", " camara", " find_floor", " find_walls",
     " find_ceil", " col. objetos", " geo_process", "  mtxf_mul", "  guMtxF2L", "  mtxf_rot_zxy",
-    "export dl", "vdp1",
+    "export dl", "vdp1", " vtx", " tri", " mtx", " tiles",
 };
+
+extern u32 gSatGfxTicks[3];
+extern u32 gSatGfxCount[4];
 
 static u32 sTicks[P_COUNT];
 static u32 sCalls[P_COUNT];
@@ -61,6 +68,16 @@ void profiler_log_thread5_time(enum ProfilerGameEvent eventID) {
         case BEFORE_DISPLAY_LISTS:
             sTicks[P_RENDER] += (u16) (sat_ticks() - sRenderStart);
             if (++sFrames == REPORT_FRAMES) {
+                sTicks[P_GFX_VTX] = gSatGfxTicks[0];
+                sTicks[P_GFX_TRI] = gSatGfxTicks[1];
+                sTicks[P_GFX_MTX] = gSatGfxTicks[2];
+                sTicks[P_GFX_TILES] = 0;
+                sCalls[P_GFX_VTX] = gSatGfxCount[1];
+                sCalls[P_GFX_TRI] = gSatGfxCount[2];
+                sCalls[P_GFX_MTX] = gSatGfxCount[0];
+                sCalls[P_GFX_TILES] = gSatGfxCount[3];
+                bzero(gSatGfxTicks, sizeof(gSatGfxTicks));
+                bzero(gSatGfxCount, sizeof(gSatGfxCount));
                 sat_show_profile(sNames, sTicks, sCalls, P_COUNT, REPORT_FRAMES);
                 bzero(sTicks, sizeof(sTicks));
                 bzero(sCalls, sizeof(sCalls));

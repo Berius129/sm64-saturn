@@ -31,6 +31,10 @@ static s32 sPolyCount;
 static s32 sVerts, sNearRejects, sCoordRejects, sTris, sCulled;
 
 s32 gSatDlOverruns;
+// Profiling inside the interpreter: ticks spent in vertex/triangle/matrix commands, and
+// how many commands/vertices/triangles/tiles were processed (read by sm64_profile.c)
+u32 gSatGfxTicks[3];
+u32 gSatGfxCount[4];
 
 static XMat4 sMvStack[MAX_MTX_DEPTH];
 static s32 sMvTop;
@@ -122,10 +126,32 @@ static u8 outcode(const struct XVtx *v) {
     return code;
 }
 
+// SH-2 on-chip divider (DIVU). GCC never uses it, so it is free for us; a read of the
+// quotient stalls until the ~39-cycle division is done. 32 / 32 signed.
+#define DIVU_DVSR (*(volatile s32 *) 0xFFFFFF00)
+#define DIVU_DVDNT (*(volatile s32 *) 0xFFFFFF04)
+
+static inline s32 hw_div(s32 dividend, s32 divisor) {
+    DIVU_DVSR = divisor;
+    DIVU_DVDNT = dividend;
+    return DIVU_DVDNT;
+}
+
+// Perspective divide: one hardware division for 1/w (Q28 scaled by screen half-size), then
+// multiplies. w must be > 0.
+static inline void persp(s32 cx, s32 cy, s32 cw, s32 *sx, s32 *sy) {
+    const s32 inv = hw_div(1 << 28, cw); // w >= NEAR, so this fits
+    *sx = (s32) (((s64) cx * inv * 160) >> 28);
+    *sy = -(s32) (((s64) cy * inv * 120) >> 28);
+}
+
 // Fills screen x/y and the 16.16 depth from the clip coordinates
 static void finish_vertex(struct XVtx *v) {
-    v->x = v->cx * 160 / v->cw;
-    v->y = -(v->cy * 120 / v->cw);
+    s32 x, y;
+
+    persp(v->cx, v->cy, v->cw, &x, &y);
+    v->x = x;
+    v->y = y;
     v->w = v->cw << 8;
 }
 
@@ -141,6 +167,7 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
         s64 cw = (s64) x * sMvp[0][3] + (s64) y * sMvp[1][3] + (s64) z * sMvp[2][3] + ((s64) sMvp[3][3]);
 
         sVerts++;
+        gSatGfxCount[1]++;
         dst->cx = (s32) (cx >> 8);
         dst->cy = (s32) (cy >> 8);
         dst->cw = (s32) (cw >> 8);
@@ -163,9 +190,10 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
             s32 r, gg, bb;
 
             d = d < 0 ? 0 : (d > 127 ? 127 : d);
-            r = sAmbientCol[0] + sLightCol[0] * d / 127;
-            gg = sAmbientCol[1] + sLightCol[1] * d / 127;
-            bb = sAmbientCol[2] + sLightCol[2] * d / 127;
+            d *= 258; // d / 127 as (d * 258) >> 15
+            r = sAmbientCol[0] + ((sLightCol[0] * d) >> 15);
+            gg = sAmbientCol[1] + ((sLightCol[1] * d) >> 15);
+            bb = sAmbientCol[2] + ((sLightCol[2] * d) >> 15);
             dst->r = r > 255 ? 255 : r;
             dst->g = gg > 255 ? 255 : gg;
             dst->b = bb > 255 ? 255 : bb;
@@ -179,11 +207,13 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
 
 // N64 multiplies texels by the vertex color; the VDP1 can only add a -16..+15 offset per
 // channel, so map the color to a darkening offset (255 -> 16 = unchanged, 0 -> 0 = -16).
+static u8 sShadeLut[256]; // c * 16 / 255, filled on first use
+
 static u16 shade_entry(s32 r, s32 g, s32 b) {
     r = r < 0 ? 0 : (r > 255 ? 255 : r);
     g = g < 0 ? 0 : (g > 255 ? 255 : g);
     b = b < 0 ? 0 : (b > 255 ? 255 : b);
-    return 0x8000 | ((b * 16 / 255) << 10) | ((g * 16 / 255) << 5) | (r * 16 / 255);
+    return 0x8000 | (sShadeLut[b] << 10) | (sShadeLut[g] << 5) | sShadeLut[r];
 }
 
 // Places the triangle's vertices on the VDP1 quad corners that match where each vertex sits
@@ -244,8 +274,7 @@ static s32 project(s32 cx, s32 cy, s32 cw, s16 *sx, s16 *sy) {
     if (cw <= (NEAR_W >> 8)) {
         return FALSE;
     }
-    x = cx * 160 / cw;
-    y = -(cy * 120 / cw);
+    persp(cx, cy, cw, &x, &y);
     if (x < -MAX_COORD || x > MAX_COORD || y < -MAX_COORD || y > MAX_COORD) {
         return FALSE;
     }
@@ -259,10 +288,28 @@ static s32 project(s32 cx, s32 cy, s32 cw, s16 *sx, s16 *sy) {
 // placed exactly (perspective included). A tile is drawn whole by the triangle that holds
 // its center; the part outside lands on the neighbouring triangle of the same surface,
 // which shows the same texels. Returns FALSE to fall back to a single stretched sprite.
+//
+// Cost: the per-texel gradients of each attribute need 12 64-bit divisions per triangle;
+// tile corners are then evaluated with multiplies and shared between neighbouring tiles.
+#define MAX_GRID 400
+
+enum { A_CX, A_CY, A_CW, A_R, A_G, A_B, A_COUNT };
+
+struct TileCorner {
+    s16 x, y;
+    u16 shade;
+    u16 depth;
+    s8 state; // 0 = not computed, 1 = ok, -1 = not projectable
+};
+
+static struct TileCorner sGrid[MAX_GRID];
+
 static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 color) {
     const s32 tw = sTexW, th = sTexH;
-    s32 smin, smax, tmin, tmax, i0, i1, j0, j1, i, j, k;
+    s32 smin, smax, tmin, tmax, i0, i1, j0, j1, i, j, k, ncol, nrow;
     s32 e1s, e1t, e2s, e2t, det;
+    s32 f0[A_COUNT];
+    s64 grad_s[A_COUNT], grad_t[A_COUNT]; // Q16 per texel
 
     if (tw == 0 || th == 0) {
         return FALSE;
@@ -275,7 +322,9 @@ static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 col
     i1 = floor_div(smax - 1, tw);
     j0 = floor_div(tmin, th);
     j1 = floor_div(tmax - 1, th);
-    if ((i1 == i0 && j1 == j0) || (i1 - i0 + 1) * (j1 - j0 + 1) > MAX_TILE_CELLS) {
+    ncol = i1 - i0 + 2;
+    nrow = j1 - j0 + 2;
+    if ((i1 == i0 && j1 == j0) || (i1 - i0 + 1) * (j1 - j0 + 1) > MAX_TILE_CELLS || ncol * nrow > MAX_GRID) {
         return FALSE;
     }
     e1s = v1->s - v0->s;
@@ -286,6 +335,24 @@ static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 col
     if (det == 0) {
         return FALSE;
     }
+
+    {
+        const s32 d1[A_COUNT] = { v1->cx - v0->cx, v1->cy - v0->cy, v1->cw - v0->cw,
+                                  v1->r - v0->r, v1->g - v0->g, v1->b - v0->b };
+        const s32 d2[A_COUNT] = { v2->cx - v0->cx, v2->cy - v0->cy, v2->cw - v0->cw,
+                                  v2->r - v0->r, v2->g - v0->g, v2->b - v0->b };
+        f0[A_CX] = v0->cx;
+        f0[A_CY] = v0->cy;
+        f0[A_CW] = v0->cw;
+        f0[A_R] = v0->r;
+        f0[A_G] = v0->g;
+        f0[A_B] = v0->b;
+        for (k = 0; k < A_COUNT; k++) {
+            grad_s[k] = (((s64) d1[k] * e2t - (s64) d2[k] * e1t) << 16) / det;
+            grad_t[k] = (((s64) d2[k] * e1s - (s64) d1[k] * e2s) << 16) / det;
+        }
+    }
+    bzero(sGrid, ncol * nrow * sizeof(struct TileCorner));
 
     for (j = j0; j <= j1; j++) {
         for (i = i0; i <= i1; i++) {
@@ -303,35 +370,43 @@ static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 col
             p = &sPolys[sPolyCount];
             for (k = 0; k < 4; k++) {
                 // Corner order A(0,0) B(w,0) C(w,h) D(0,h)
-                s32 cs = (i + (k == 1 || k == 2)) * tw, ct = (j + (k >= 2)) * th;
-                s64 a, b;
-                s32 cx, cy, cw;
+                const s32 ci = i - i0 + (k == 1 || k == 2), cj = j - j0 + (k >= 2);
+                struct TileCorner *c = &sGrid[cj * ncol + ci];
 
-                ds = cs - v0->s;
-                dt = ct - v0->t;
-                a = (s64) (ds * e2t - dt * e2s);
-                b = (s64) (e1s * dt - e1t * ds);
-                cx = v0->cx + (s32) ((a * (v1->cx - v0->cx) + b * (v2->cx - v0->cx)) / det);
-                cy = v0->cy + (s32) ((a * (v1->cy - v0->cy) + b * (v2->cy - v0->cy)) / det);
-                cw = v0->cw + (s32) ((a * (v1->cw - v0->cw) + b * (v2->cw - v0->cw)) / det);
-                p->shade[k] = shade_entry(v0->r + (s32) ((a * (v1->r - v0->r) + b * (v2->r - v0->r)) / det),
-                                          v0->g + (s32) ((a * (v1->g - v0->g) + b * (v2->g - v0->g)) / det),
-                                          v0->b + (s32) ((a * (v1->b - v0->b) + b * (v2->b - v0->b)) / det));
-                if (!project(cx, cy, cw, &p->x[k], &p->y[k])) {
+                if (c->state == 0) {
+                    s32 val[A_COUNT], q;
+                    ds = (i0 + ci) * tw - v0->s;
+                    dt = (j0 + cj) * th - v0->t;
+                    for (q = 0; q < A_COUNT; q++) {
+                        val[q] = f0[q] + (s32) ((grad_s[q] * ds + grad_t[q] * dt) >> 16);
+                    }
+                    if (project(val[A_CX], val[A_CY], val[A_CW], &c->x, &c->y)) {
+                        c->state = 1;
+                        c->depth = val[A_CW] >> 8;
+                        c->shade = shade_entry(val[A_R], val[A_G], val[A_B]);
+                    } else {
+                        c->state = -1;
+                    }
+                }
+                if (c->state < 0) {
                     break;
                 }
-                wsum += cw >> 8;
+                p->x[k] = c->x;
+                p->y[k] = c->y;
+                p->shade[k] = c->shade;
+                wsum += c->depth;
             }
             if (k < 4) {
                 continue;
             }
-            p->depth = (u16) (wsum / 4);
+            p->depth = (u16) (wsum >> 2);
             p->color = color;
             p->tex = sTex;
             p->tfmt = sTexFmt;
             p->tw = tw;
             p->th = th;
             sPolyCount++;
+            gSatGfxCount[3]++;
         }
     }
     return TRUE;
@@ -351,9 +426,10 @@ static void draw_tri(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2) {
         sCulled++;
         return;
     }
-    r = (v0->r + v1->r + v2->r) / 3;
-    g = (v0->g + v1->g + v2->g) / 3;
-    bl = (v0->b + v1->b + v2->b) / 3;
+    // x / 3 as (x * 21846) >> 16
+    r = ((v0->r + v1->r + v2->r) * 21846) >> 16;
+    g = ((v0->g + v1->g + v2->g) * 21846) >> 16;
+    bl = ((v0->b + v1->b + v2->b) * 21846) >> 16;
     color = 0x8000 | ((bl >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
     if (sTextureOn && sTex != NULL && emit_tiled(v0, v1, v2, color)) {
         return;
@@ -367,7 +443,7 @@ static void draw_tri(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2) {
     p->y[2] = v2->y;
     p->x[3] = v2->x;
     p->y[3] = v2->y;
-    p->depth = (u16) (((v0->w >> 16) + (v1->w >> 16) + (v2->w >> 16)) / 3);
+    p->depth = (u16) ((((v0->w >> 16) + (v1->w >> 16) + (v2->w >> 16)) * 21846) >> 16);
     p->color = color;
     if (sTextureOn && sTex != NULL && orient_by_uv(p, v0, v1, v2)) {
         p->tex = sTex;
@@ -472,20 +548,31 @@ static void run_dl(const Gfx *dl) {
             return;
         }
         u32 w0 = dl->words.w0;
+        gSatGfxCount[0]++;
         uintptr_t w1 = dl->words.w1;
 
         // F3D defines its immediate opcodes as negative numbers (G_IMMFIRST - n), so compare
         // everything as an unsigned byte
         switch ((u8) (w0 >> 24)) {
-            case (u8) G_MTX:
+            case (u8) G_MTX: {
+                const u16 t0 = sat_ticks();
                 cmd_mtx((w0 >> 16) & 0xFF, (const Mtx *) w1);
+                gSatGfxTicks[2] += (u16) (sat_ticks() - t0);
                 break;
-            case (u8) G_VTX:
+            }
+            case (u8) G_VTX: {
+                const u16 t0 = sat_ticks();
                 cmd_vtx((const Vtx *) w1, ((w0 >> 20) & 0xF) + 1, (w0 >> 16) & 0xF);
+                gSatGfxTicks[0] += (u16) (sat_ticks() - t0);
                 break;
-            case (u8) G_TRI1:
+            }
+            case (u8) G_TRI1: {
+                const u16 t0 = sat_ticks();
                 cmd_tri(((w1 >> 16) & 0xFF) / 10, ((w1 >> 8) & 0xFF) / 10, (w1 & 0xFF) / 10);
+                gSatGfxTicks[1] += (u16) (sat_ticks() - t0);
+                gSatGfxCount[2]++;
                 break;
+            }
             case (u8) G_POPMTX:
                 if (sMvTop > 0) {
                     sMvTop--;
@@ -560,6 +647,12 @@ static void run_dl(const Gfx *dl) {
 
 void sm64_export_polys(struct SatPolyList *out) {
     sPolyCount = sVerts = sNearRejects = sCoordRejects = sTris = sCulled = 0;
+    if (sShadeLut[255] == 0) {
+        s32 c;
+        for (c = 0; c < 256; c++) {
+            sShadeLut[c] = c * 16 / 255;
+        }
+    }
     sMvTop = 0;
     sGeometryMode = 0;
     sTex = NULL;
