@@ -33,9 +33,16 @@ for f in $LOGIC $ULTRA $SATURN $DATA; do
     o="$OUT/$(echo "$g" | tr / _ | sed 's/\.c$/.o/')"
     [ "$o" -nt "$f" ] && continue
     extra=() # logic-only builds used -Ibuild/us-notex here (1-byte textures)
-    "$CC" ${extra[@]+"${extra[@]}"} "${CFLAGS[@]}" "$f" -o "$o" 2>> "$OUT/errors.log" || { echo "FAIL $f"; fail=$((fail+1)); }
+    "$CC" ${extra[@]+"${extra[@]}"} "${CFLAGS[@]}" "$f" -o "$o" 2>> "$OUT/errors.log" \
+        || { echo "FAIL $f"; rm -f "$o"; fail=$((fail+1)); }
 done
 echo "failures: $fail"
+if [ $fail -gt 0 ]; then
+    # Never leave a stale archive behind: the Saturn side would link old objects
+    rm -f "$OUT/libsm64.a"
+    grep -m5 error "$OUT/errors.log"
+    exit 1
+fi
 
 rm -f "$OUT/libsm64.a"
 "$ROOT/toolchain/sh2/bin/sh-elf-ar" rcs "$OUT/libsm64.a" "$OUT"/*.o

@@ -70,6 +70,11 @@ static uint32_t _tex_count;
 static uint32_t _tex_vram_base, _tex_vram_end, _tex_vram_next;
 static uint32_t _tex_flushes;
 
+// Gouraud tables (8 bytes per textured quad), double-buffered: the VDP1 may still be drawing
+// the previous list while this frame's tables are written
+static uint32_t _gouraud_vram[2];
+static uint32_t _gouraud_buf;
+
 static inline uint16_t _rgb(uint32_t r5, uint32_t g5, uint32_t b5) {
     return 0x8000 | (b5 << 10) | (g5 << 5) | r5;
 }
@@ -150,12 +155,17 @@ static uint32_t _tex_get(const struct SatPoly *p) {
 
 // Distorted sprite over (v0, v1, v2, v2): the whole texture stretched onto the triangle.
 // RGB 32768-color mode, end codes off, texel value 0 transparent.
-static void _textured(vdp1_cmdt_t *cmd, uint32_t vram, uint16_t w, uint16_t h, const int16_vec2_t *quad) {
+static void _textured(vdp1_cmdt_t *cmd, uint32_t vram, uint16_t w, uint16_t h, const int16_vec2_t *quad,
+                      uint32_t gouraud) {
     vdp1_cmdt_distorted_sprite_set(cmd);
     vdp1_cmdt_draw_mode_set(cmd, (vdp1_cmdt_draw_mode_t) {
         .color_mode = VDP1_CMDT_CM_RGB_32768,
         .end_code_disable = 1,
+        .cc_mode = gouraud ? VDP1_CMDT_CC_GOURAUD : VDP1_CMDT_CC_REPLACE,
     });
+    if (gouraud) {
+        vdp1_cmdt_gouraud_base_set(cmd, gouraud);
+    }
     vdp1_cmdt_char_base_set(cmd, vram);
     vdp1_cmdt_char_size_set(cmd, w, h);
     vdp1_cmdt_vtx_set(cmd, quad);
@@ -181,7 +191,9 @@ void sat_render_init(void) {
     vdp1_vram_partitions_t parts;
     vdp1_vram_partitions_get(&parts);
     _tex_vram_base = (uintptr_t) parts.texture_base - VDP1_VRAM(0);
-    _tex_vram_end = _tex_vram_base + parts.texture_size;
+    _tex_vram_end = _tex_vram_base + parts.texture_size - 2 * MAX_POLYS * 8;
+    _gouraud_vram[0] = _tex_vram_end;
+    _gouraud_vram[1] = _tex_vram_end + MAX_POLYS * 8;
     _tex_vram_next = _tex_vram_base;
     vdp2_sprite_priority_set(0, 5);
 
@@ -378,6 +390,7 @@ void sat_render_polys(const struct SatPolyList *list) {
     }
 
     vdp1_cmdt_t *cmd = &_list->cmdts[CMD_FIRST_POLY];
+    uint32_t gouraud_next = _gouraud_vram[_gouraud_buf];
     for (int k = BUCKET_COUNT - 1; k >= 0; k--) {
         for (uint16_t i = _bucket_head[k]; i != NONE; i = _next[i]) {
             const struct SatPoly *p = &list->polys[i];
@@ -387,7 +400,18 @@ void sat_render_polys(const struct SatPolyList *list) {
             };
             const uint32_t vram = (p->tex != NULL && p->tfmt != SAT_TEX_NONE) ? _tex_get(p) : 0;
             if (vram != 0) {
-                _textured(cmd, vram, p->tw, p->th, quad);
+                uint32_t gouraud = 0;
+                if (p->shade[0] != SAT_SHADE_NEUTRAL || p->shade[1] != SAT_SHADE_NEUTRAL
+                    || p->shade[2] != SAT_SHADE_NEUTRAL || p->shade[3] != SAT_SHADE_NEUTRAL) {
+                    volatile uint16_t *table = (volatile uint16_t *) VDP1_VRAM(gouraud_next);
+                    table[0] = p->shade[0];
+                    table[1] = p->shade[1];
+                    table[2] = p->shade[2];
+                    table[3] = p->shade[3];
+                    gouraud = gouraud_next;
+                    gouraud_next += 8;
+                }
+                _textured(cmd, vram, p->tw, p->th, quad, gouraud);
             } else {
                 _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad);
             }
@@ -409,4 +433,5 @@ void sat_render_polys(const struct SatPolyList *list) {
     vdp1_sync_cmdt_list_put(_list, 0);
     vdp1_sync_render();
     vdp1_sync();
+    _gouraud_buf ^= 1;
 }

@@ -49,7 +49,12 @@ struct SatPoly {
     const void *tex;      // N64 texture data, or NULL
     unsigned short tw, th;
     unsigned char tfmt;   // SAT_TEX_*
+    // Gouraud table for textured quads, one RGB1555 entry per corner: each 5-bit channel is
+    // an offset added to the texel, 16 = unchanged. SAT_SHADE_NEUTRAL everywhere = no shading.
+    unsigned short shade[4];
 };
+
+#define SAT_SHADE_NEUTRAL 0xC210
 
 struct SatPolyList {
     const struct SatPoly *polys;

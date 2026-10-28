@@ -167,6 +167,15 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     }
 }
 
+// N64 multiplies texels by the vertex color; the VDP1 can only add a -16..+15 offset per
+// channel, so map the color to a darkening offset (255 -> 16 = unchanged, 0 -> 0 = -16).
+static u16 shade_entry(s32 r, s32 g, s32 b) {
+    r = r < 0 ? 0 : (r > 255 ? 255 : r);
+    g = g < 0 ? 0 : (g > 255 ? 255 : g);
+    b = b < 0 ? 0 : (b > 255 ? 255 : b);
+    return 0x8000 | ((b * 16 / 255) << 10) | ((g * 16 / 255) << 5) | (r * 16 / 255);
+}
+
 // Places the triangle's vertices on the VDP1 quad corners that match where each vertex sits
 // in the texture (UV bounding box), so the texture is oriented right. The corner no vertex
 // claims collapses onto the next corner, making a degenerate quad.
@@ -200,6 +209,7 @@ static s32 orient_by_uv(struct SatPoly *p, struct XVtx *v0, struct XVtx *v1, str
         used |= 1 << c;
         p->x[c] = v[i]->x;
         p->y[c] = v[i]->y;
+        p->shade[c] = shade_entry(v[i]->r, v[i]->g, v[i]->b);
     }
     // Missing corner: copy the vertex at the next corner around the quad
     for (i = 0; i < 4; i++) {
@@ -207,6 +217,7 @@ static s32 orient_by_uv(struct SatPoly *p, struct XVtx *v0, struct XVtx *v1, str
             s32 n = (i + 1) & 3;
             p->x[i] = p->x[n];
             p->y[i] = p->y[n];
+            p->shade[i] = p->shade[n];
         }
     }
     return TRUE;
@@ -293,6 +304,9 @@ static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 col
                 cx = v0->cx + (s32) ((a * (v1->cx - v0->cx) + b * (v2->cx - v0->cx)) / det);
                 cy = v0->cy + (s32) ((a * (v1->cy - v0->cy) + b * (v2->cy - v0->cy)) / det);
                 cw = v0->cw + (s32) ((a * (v1->cw - v0->cw) + b * (v2->cw - v0->cw)) / det);
+                p->shade[k] = shade_entry(v0->r + (s32) ((a * (v1->r - v0->r) + b * (v2->r - v0->r)) / det),
+                                          v0->g + (s32) ((a * (v1->g - v0->g) + b * (v2->g - v0->g)) / det),
+                                          v0->b + (s32) ((a * (v1->b - v0->b) + b * (v2->b - v0->b)) / det));
                 if (!project(cx, cy, cw, &p->x[k], &p->y[k])) {
                     break;
                 }
