@@ -495,9 +495,14 @@ static void run_dl(const Gfx *dl) {
                 sTint = tint_of(w1);
                 sTimg = w1;
                 break;
+            case (u8) G_LOADBLOCK:
+            case (u8) G_LOADTILE:
+                // SM64 sets the render tile once per material group and then swaps textures
+                // with SETTIMG + LOADBLOCK, so the texture is whatever was loaded last
+                sTex = (const void *) sTimg;
+                break;
             case (u8) G_SETTILE:
                 if (((w1 >> 24) & 7) == G_TX_RENDERTILE) {
-                    sTex = (const void *) sTimg;
                     sTexFmt = (((w0 >> 21) & 7) << 2) | ((w0 >> 19) & 3);
                 }
                 break;
