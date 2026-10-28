@@ -19,7 +19,8 @@ typedef s32 XMat4[4][4]; // 16.16
 
 struct XVtx {
     s16 x, y;
-    s32 cx, cy, cw; // clip coordinates >> 8, kept for texture tiling
+    s32 cx, cy, cw; // clip coordinates >> 8 (clipping, texture tiling)
+    u8 out;         // outcode, see outcode()
     s32 s, t; // texture coordinates in texels (after G_TEXTURE scale)
     s32 w; // 16.16 view depth; <= NEAR_W means unusable
     u8 r, g, b;
@@ -98,6 +99,34 @@ static void cmd_mtx(u32 params, const Mtx *m) {
     update_mvp();
 }
 
+// Clip-space outcodes: near plane plus a guard band around the screen (GUARD_X/GUARD_Y times
+// the half-screen size), so nothing handed to the VDP1 is huge or behind the camera.
+#define GUARD_X 3
+#define GUARD_Y 3
+#define OUT_NEAR 0x01
+#define OUT_RIGHT 0x02
+#define OUT_LEFT 0x04
+#define OUT_TOP 0x08
+#define OUT_BOTTOM 0x10
+
+static u8 outcode(const struct XVtx *v) {
+    u8 code = 0;
+
+    if (v->cw < (NEAR_W >> 8)) code |= OUT_NEAR;
+    if (v->cx > GUARD_X * v->cw) code |= OUT_RIGHT;
+    if (v->cx < -GUARD_X * v->cw) code |= OUT_LEFT;
+    if (v->cy > GUARD_Y * v->cw) code |= OUT_TOP;
+    if (v->cy < -GUARD_Y * v->cw) code |= OUT_BOTTOM;
+    return code;
+}
+
+// Fills screen x/y and the 16.16 depth from the clip coordinates
+static void finish_vertex(struct XVtx *v) {
+    v->x = v->cx * 160 / v->cw;
+    v->y = -(v->cy * 120 / v->cw);
+    v->w = v->cw << 8;
+}
+
 static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     s32 i;
 
@@ -110,29 +139,19 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
         s64 cw = (s64) x * sMvp[0][3] + (s64) y * sMvp[1][3] + (s64) z * sMvp[2][3] + ((s64) sMvp[3][3]);
 
         sVerts++;
-        dst->w = (s32) cw;
-        // tc is s10.5; scale is 0.16 -> texels
-        dst->s = ((s32) src->tc[0] * (s32) (sTexScaleS >> 1)) >> 20;
-        dst->t = ((s32) src->tc[1] * (s32) (sTexScaleT >> 1)) >> 20;
-        if (cw <= NEAR_W) {
-            sNearRejects++;
-            continue;
-        }
         dst->cx = (s32) (cx >> 8);
         dst->cy = (s32) (cy >> 8);
         dst->cw = (s32) (cw >> 8);
-        {
-            s32 xs = dst->cx, ys = dst->cy, ws = dst->cw;
-            s32 sx = xs * 160 / ws;
-            s32 sy = -(ys * 120 / ws);
-
-            if (sx < -MAX_COORD || sx > MAX_COORD || sy < -MAX_COORD || sy > MAX_COORD) {
-                dst->w = 0;
-                sCoordRejects++;
-                continue;
-            }
-            dst->x = sx;
-            dst->y = sy;
+        // tc is s10.5; scale is 0.16 -> texels
+        dst->s = ((s32) src->tc[0] * (s32) (sTexScaleS >> 1)) >> 20;
+        dst->t = ((s32) src->tc[1] * (s32) (sTexScaleT >> 1)) >> 20;
+        dst->out = outcode(dst);
+        if (dst->out == 0) {
+            finish_vertex(dst);
+        } else if (dst->out & OUT_NEAR) {
+            sNearRejects++;
+        } else {
+            sCoordRejects++;
         }
         if (sGeometryMode & G_LIGHTING) {
             // cn holds a model-space normal: cheap shade from how much it points up / toward +Z
@@ -294,14 +313,12 @@ static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 col
     return TRUE;
 }
 
-static void cmd_tri(s32 a, s32 b, s32 c) {
-    struct XVtx *v0 = &sVtx[a], *v1 = &sVtx[b], *v2 = &sVtx[c];
+static void draw_tri(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2) {
     struct SatPoly *p;
     s32 cross, r, g, bl;
     u16 color;
 
-    sTris++;
-    if (v0->w <= NEAR_W || v1->w <= NEAR_W || v2->w <= NEAR_W || sPolyCount >= SAT_MAX_POLYS) {
+    if (sPolyCount >= SAT_MAX_POLYS) {
         return;
     }
     // Screen y points down, so N64 front faces (counter-clockwise) come out clockwise here
@@ -336,6 +353,86 @@ static void cmd_tri(s32 a, s32 b, s32 c) {
     } else {
         p->tex = NULL;
         p->tfmt = SAT_TEX_NONE;
+    }
+}
+
+// Distance of a vertex to a clip plane (>= 0 means inside)
+static s32 plane_dist(const struct XVtx *v, u8 plane) {
+    switch (plane) {
+        case OUT_NEAR: return v->cw - (NEAR_W >> 8);
+        case OUT_RIGHT: return GUARD_X * v->cw - v->cx;
+        case OUT_LEFT: return GUARD_X * v->cw + v->cx;
+        case OUT_TOP: return GUARD_Y * v->cw - v->cy;
+        default: return GUARD_Y * v->cw + v->cy;
+    }
+}
+
+static void lerp_vertex(const struct XVtx *a, const struct XVtx *b, s32 da, s32 db, struct XVtx *out) {
+    const s64 den = (s64) da - db;
+#define LERP(f) (a->f + (s32) (((s64) (b->f - a->f) * da) / den))
+    out->cx = LERP(cx);
+    out->cy = LERP(cy);
+    out->cw = LERP(cw);
+    out->s = LERP(s);
+    out->t = LERP(t);
+    out->r = LERP(r);
+    out->g = LERP(g);
+    out->b = LERP(b);
+#undef LERP
+}
+
+#define MAX_CLIP_VERTS 9
+
+// Sutherland-Hodgman against each plane in `planes`; returns the vertex count of the result
+static s32 clip_polygon(struct XVtx *poly, s32 n, u8 planes) {
+    static struct XVtx tmp[MAX_CLIP_VERTS];
+    u8 plane;
+    s32 i, m;
+
+    for (plane = OUT_NEAR; plane <= OUT_BOTTOM && n >= 3; plane <<= 1) {
+        if (!(planes & plane)) {
+            continue;
+        }
+        m = 0;
+        for (i = 0; i < n; i++) {
+            const struct XVtx *a = &poly[i], *b = &poly[(i + 1) % n];
+            const s32 da = plane_dist(a, plane), db = plane_dist(b, plane);
+
+            if (da >= 0 && m < MAX_CLIP_VERTS) {
+                tmp[m++] = *a;
+            }
+            if ((da >= 0) != (db >= 0) && m < MAX_CLIP_VERTS) {
+                lerp_vertex(a, b, da, db, &tmp[m++]);
+            }
+        }
+        bcopy(tmp, poly, m * sizeof(struct XVtx));
+        n = m;
+    }
+    return n;
+}
+
+static void cmd_tri(s32 a, s32 b, s32 c) {
+    static struct XVtx poly[MAX_CLIP_VERTS];
+    struct XVtx *v0 = &sVtx[a], *v1 = &sVtx[b], *v2 = &sVtx[c];
+    s32 n, i;
+
+    sTris++;
+    if ((v0->out | v1->out | v2->out) == 0) {
+        draw_tri(v0, v1, v2);
+        return;
+    }
+    if (v0->out & v1->out & v2->out) {
+        return; // all outside the same plane
+    }
+    poly[0] = *v0;
+    poly[1] = *v1;
+    poly[2] = *v2;
+    n = clip_polygon(poly, 3, v0->out | v1->out | v2->out);
+    for (i = 0; i < n; i++) {
+        finish_vertex(&poly[i]);
+    }
+    for (i = 1; i + 1 < n; i++) {
+        draw_tri(&poly[0], &poly[i], &poly[i + 1]);
     }
 }
 
