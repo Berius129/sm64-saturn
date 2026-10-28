@@ -18,6 +18,7 @@ typedef s32 XMat4[4][4]; // 16.16
 
 struct XVtx {
     s16 x, y;
+    s32 s, t; // texture coordinates in texels (after G_TEXTURE scale)
     s32 w; // 16.16 view depth; <= NEAR_W means unusable
     u8 r, g, b;
 };
@@ -35,6 +36,12 @@ static XMat4 sMvp;
 static struct XVtx sVtx[16];
 static u32 sGeometryMode;
 static u32 sTint; // RGB tint of the current material, 8 bits per channel
+static uintptr_t sTimg;  // last G_SETTIMG address (what G_LOADBLOCK pulls into TMEM)
+static const void *sTex; // texture bound to the render tile
+static u8 sTexFmt = SAT_TEX_NONE;
+static u16 sTexW, sTexH;
+static s32 sTextureOn;
+static u32 sTexScaleS = 0xFFFF, sTexScaleT = 0xFFFF; // G_TEXTURE scale, 0.16
 
 static void mtx_decode(const Mtx *m, XMat4 out) {
     const s16 *ip = (const s16 *) m;
@@ -102,6 +109,9 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
 
         sVerts++;
         dst->w = (s32) cw;
+        // tc is s10.5; scale is 0.16 -> texels
+        dst->s = ((s32) src->tc[0] * (s32) (sTexScaleS >> 1)) >> 20;
+        dst->t = ((s32) src->tc[1] * (s32) (sTexScaleT >> 1)) >> 20;
         if (cw <= NEAR_W) {
             sNearRejects++;
             continue;
@@ -133,6 +143,51 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     }
 }
 
+// Places the triangle's vertices on the VDP1 quad corners that match where each vertex sits
+// in the texture (UV bounding box), so the texture is oriented right. The corner no vertex
+// claims collapses onto the next corner, making a degenerate quad.
+// Returns FALSE when the UVs don't map to three distinct corners.
+static s32 orient_by_uv(struct SatPoly *p, struct XVtx *v0, struct XVtx *v1, struct XVtx *v2) {
+    struct XVtx *v[3];
+    s32 smin, smax, tmin, tmax, i, used = 0;
+
+    v[0] = v0;
+    v[1] = v1;
+    v[2] = v2;
+    smin = smax = v0->s;
+    tmin = tmax = v0->t;
+    for (i = 1; i < 3; i++) {
+        if (v[i]->s < smin) smin = v[i]->s;
+        if (v[i]->s > smax) smax = v[i]->s;
+        if (v[i]->t < tmin) tmin = v[i]->t;
+        if (v[i]->t > tmax) tmax = v[i]->t;
+    }
+    if (smax == smin || tmax == tmin) {
+        return FALSE;
+    }
+    for (i = 0; i < 3; i++) {
+        s32 hi_s = (v[i]->s - smin) * 2 > (smax - smin);
+        s32 hi_t = (v[i]->t - tmin) * 2 > (tmax - tmin);
+        // VDP1 corner order: A(0,0) B(w,0) C(w,h) D(0,h)
+        s32 c = hi_t ? (hi_s ? 2 : 3) : (hi_s ? 1 : 0);
+        if (used & (1 << c)) {
+            return FALSE;
+        }
+        used |= 1 << c;
+        p->x[c] = v[i]->x;
+        p->y[c] = v[i]->y;
+    }
+    // Missing corner: copy the vertex at the next corner around the quad
+    for (i = 0; i < 4; i++) {
+        if (!(used & (1 << i))) {
+            s32 n = (i + 1) & 3;
+            p->x[i] = p->x[n];
+            p->y[i] = p->y[n];
+        }
+    }
+    return TRUE;
+}
+
 static void cmd_tri(s32 a, s32 b, s32 c) {
     struct XVtx *v0 = &sVtx[a], *v1 = &sVtx[b], *v2 = &sVtx[c];
     struct SatPoly *p;
@@ -155,11 +210,22 @@ static void cmd_tri(s32 a, s32 b, s32 c) {
     p->y[1] = v1->y;
     p->x[2] = v2->x;
     p->y[2] = v2->y;
+    p->x[3] = v2->x;
+    p->y[3] = v2->y;
     p->depth = (u16) (((v0->w >> 16) + (v1->w >> 16) + (v2->w >> 16)) / 3);
     r = (v0->r + v1->r + v2->r) * ((sTint >> 16) & 0xFF) / (3 * 255);
     g = (v0->g + v1->g + v2->g) * ((sTint >> 8) & 0xFF) / (3 * 255);
     bl = (v0->b + v1->b + v2->b) * (sTint & 0xFF) / (3 * 255);
     p->color = 0x8000 | ((bl >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
+    if (sTextureOn && sTex != NULL && orient_by_uv(p, v0, v1, v2)) {
+        p->tex = sTex;
+        p->tfmt = sTexFmt;
+        p->tw = sTexW;
+        p->th = sTexH;
+    } else {
+        p->tex = NULL;
+        p->tfmt = SAT_TEX_NONE;
+    }
 }
 
 // A pastel-ish color derived from the texture pointer, so each material looks different
@@ -219,6 +285,24 @@ static void run_dl(const Gfx *dl) {
                 break;
             case (u8) G_SETTIMG:
                 sTint = tint_of(w1);
+                sTimg = w1;
+                break;
+            case (u8) G_SETTILE:
+                if (((w1 >> 24) & 7) == G_TX_RENDERTILE) {
+                    sTex = (const void *) sTimg;
+                    sTexFmt = (((w0 >> 21) & 7) << 2) | ((w0 >> 19) & 3);
+                }
+                break;
+            case (u8) G_SETTILESIZE:
+                if (((w1 >> 24) & 7) == G_TX_RENDERTILE) {
+                    sTexW = ((((w1 >> 12) & 0xFFF) - ((w0 >> 12) & 0xFFF)) >> 2) + 1;
+                    sTexH = (((w1 & 0xFFF) - (w0 & 0xFFF)) >> 2) + 1;
+                }
+                break;
+            case (u8) G_TEXTURE:
+                sTextureOn = w0 & 0xFF; // "on" flag of gSPTexture
+                sTexScaleS = w1 >> 16;
+                sTexScaleT = w1 & 0xFFFF;
                 break;
             default:
                 break;
@@ -232,6 +316,8 @@ void sm64_export_polys(struct SatPolyList *out) {
     sMvTop = 0;
     sGeometryMode = 0;
     sTint = 0xFFFFFF;
+    sTex = NULL;
+    sTextureOn = 0;
     bzero(sMvStack[0], sizeof(XMat4));
     bzero(sProj, sizeof(XMat4));
     update_mvp();

@@ -18,7 +18,7 @@
 #define FAR_Z 16383
 #define MAX_COORD 640 // VDP1 time grows with polygon size; skip huge near-camera ones (no clipping yet)
 
-#define MAX_POLYS 2300 // >= SAT_MAX_POLYS
+#define MAX_POLYS 2000 // >= SAT_MAX_POLYS; header + polys + end must fit the 2048-entry VRAM area
 #define BUCKET_SHIFT 5
 #define BUCKET_COUNT ((FAR_Z >> BUCKET_SHIFT) + 1)
 
@@ -54,6 +54,113 @@ static void _polygon(vdp1_cmdt_t *cmd, rgb1555_t color, const int16_vec2_t *quad
     vdp1_cmdt_vtx_set(cmd, quad);
 }
 
+// ---- Texture cache: N64 textures converted to RGB1555 in VDP1 VRAM on first use ----
+
+#define TEX_CACHE_SIZE 256
+
+struct tex_entry {
+    const void *src;
+    uint16_t w, h;
+    uint8_t fmt;
+    uint32_t vram; // byte offset into VDP1 VRAM
+};
+
+static struct tex_entry _tex[TEX_CACHE_SIZE];
+static uint32_t _tex_count;
+static uint32_t _tex_vram_base, _tex_vram_end, _tex_vram_next;
+static uint32_t _tex_flushes;
+
+static inline uint16_t _rgb(uint32_t r5, uint32_t g5, uint32_t b5) {
+    return 0x8000 | (b5 << 10) | (g5 << 5) | r5;
+}
+
+static uint16_t _texel(const uint8_t *src, uint8_t fmt, uint32_t i) {
+    switch (fmt) {
+        case SAT_TEX_RGBA16: {
+            const uint16_t p = (src[i * 2] << 8) | src[i * 2 + 1];
+            return (p & 1) ? _rgb(p >> 11, (p >> 6) & 31, (p >> 1) & 31) : 0;
+        }
+        case SAT_TEX_RGBA32: {
+            const uint8_t *p = &src[i * 4];
+            return p[3] >= 0x80 ? _rgb(p[0] >> 3, p[1] >> 3, p[2] >> 3) : 0;
+        }
+        case SAT_TEX_IA16: {
+            const uint8_t v = src[i * 2] >> 3;
+            return src[i * 2 + 1] >= 0x80 ? _rgb(v, v, v) : 0;
+        }
+        case SAT_TEX_IA8: {
+            const uint8_t p = src[i];
+            const uint8_t v = (p >> 4) * 2 + 1;
+            return (p & 0x0F) >= 8 ? _rgb(v, v, v) : 0;
+        }
+        case SAT_TEX_IA4: {
+            const uint8_t p = (i & 1) ? (src[i >> 1] & 0x0F) : (src[i >> 1] >> 4);
+            const uint8_t v = (p >> 1) * 4 + 3;
+            return (p & 1) ? _rgb(v, v, v) : 0;
+        }
+        case SAT_TEX_I8: {
+            const uint8_t v = src[i] >> 3;
+            return _rgb(v, v, v);
+        }
+        case SAT_TEX_I4: {
+            const uint8_t p = (i & 1) ? (src[i >> 1] & 0x0F) : (src[i >> 1] >> 4);
+            return _rgb(p * 2 + 1, p * 2 + 1, p * 2 + 1);
+        }
+        default:
+            return 0;
+    }
+}
+
+// Returns the VRAM offset of the converted texture, or 0 if it can't be used.
+static uint32_t _tex_get(const struct SatPoly *p) {
+    // The VDP1 needs widths in multiples of 8 and heights up to 255
+    if ((p->tw & 7) != 0 || p->tw == 0 || p->th == 0 || p->th > 255) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < _tex_count; i++) {
+        const struct tex_entry *e = &_tex[i];
+        if (e->src == p->tex && e->w == p->tw && e->h == p->th && e->fmt == p->tfmt) {
+            return e->vram;
+        }
+    }
+
+    const uint32_t bytes = (uint32_t) p->tw * p->th * 2;
+    if (_tex_count == TEX_CACHE_SIZE || _tex_vram_next + bytes > _tex_vram_end) {
+        // Out of room: start over (textures in the current list stay valid until overwritten)
+        _tex_count = 0;
+        _tex_vram_next = _tex_vram_base;
+        _tex_flushes++;
+    }
+
+    struct tex_entry *e = &_tex[_tex_count++];
+    e->src = p->tex;
+    e->w = p->tw;
+    e->h = p->th;
+    e->fmt = p->tfmt;
+    e->vram = _tex_vram_next;
+    _tex_vram_next += (bytes + 31) & ~31u;
+
+    volatile uint16_t *dst = (volatile uint16_t *) VDP1_VRAM(e->vram);
+    const uint32_t n = (uint32_t) p->tw * p->th;
+    for (uint32_t i = 0; i < n; i++) {
+        dst[i] = _texel(p->tex, p->tfmt, i);
+    }
+    return e->vram;
+}
+
+// Distorted sprite over (v0, v1, v2, v2): the whole texture stretched onto the triangle.
+// RGB 32768-color mode, end codes off, texel value 0 transparent.
+static void _textured(vdp1_cmdt_t *cmd, uint32_t vram, uint16_t w, uint16_t h, const int16_vec2_t *quad) {
+    vdp1_cmdt_distorted_sprite_set(cmd);
+    vdp1_cmdt_draw_mode_set(cmd, (vdp1_cmdt_draw_mode_t) {
+        .color_mode = VDP1_CMDT_CM_RGB_32768,
+        .end_code_disable = 1,
+    });
+    vdp1_cmdt_char_base_set(cmd, vram);
+    vdp1_cmdt_char_size_set(cmd, w, h);
+    vdp1_cmdt_vtx_set(cmd, quad);
+}
+
 static rgb1555_t _color(const struct SatTri *t) {
     const uint32_t f = t->shade + 3; // 3..10, divided by 10 below
     const uint8_t *c = _base[t->kind & 3];
@@ -70,6 +177,12 @@ void sat_render_init(void) {
     // Variable interval: the frame buffer changes only after a new list is drawn, so the last
     // image stays on screen across the several vblanks a game frame takes.
     vdp1_sync_interval_set(-1);
+
+    vdp1_vram_partitions_t parts;
+    vdp1_vram_partitions_get(&parts);
+    _tex_vram_base = (uintptr_t) parts.texture_base - VDP1_VRAM(0);
+    _tex_vram_end = _tex_vram_base + parts.texture_size;
+    _tex_vram_next = _tex_vram_base;
     vdp2_sprite_priority_set(0, 5);
 
     vdp1_cmdt_system_clip_coord_set(&_list->cmdts[CMD_SYSTEM_CLIP]);
@@ -270,9 +383,14 @@ void sat_render_polys(const struct SatPolyList *list) {
             const struct SatPoly *p = &list->polys[i];
             const int16_vec2_t quad[4] = {
                 INT16_VEC2_INITIALIZER(p->x[0], p->y[0]), INT16_VEC2_INITIALIZER(p->x[1], p->y[1]),
-                INT16_VEC2_INITIALIZER(p->x[2], p->y[2]), INT16_VEC2_INITIALIZER(p->x[2], p->y[2]),
+                INT16_VEC2_INITIALIZER(p->x[2], p->y[2]), INT16_VEC2_INITIALIZER(p->x[3], p->y[3]),
             };
-            _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad);
+            const uint32_t vram = (p->tex != NULL && p->tfmt != SAT_TEX_NONE) ? _tex_get(p) : 0;
+            if (vram != 0) {
+                _textured(cmd, vram, p->tw, p->th, quad);
+            } else {
+                _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad);
+            }
             cmd++;
         }
     }

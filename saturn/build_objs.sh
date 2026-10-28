@@ -23,7 +23,7 @@ DATA="data/behavior_data.c levels/scripts.c
   levels/castle_grounds/leveldata.c levels/castle_grounds/script.c levels/castle_grounds/geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
   actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c
-  bin/segment2.c bin/outside.c build/us-notex/bin/water_skybox.c
+  bin/segment2.c bin/outside.c build/us/bin/water_skybox.c
   build/us/assets/mario_anim_data.c build/us/assets/demo_data.c"
 
 mkdir -p "$OUT"
@@ -32,7 +32,7 @@ for f in $LOGIC $ULTRA $SATURN $DATA; do
     g="${f#build/us/}"; g="${g#build/us-notex/}"; g="${g#../saturn/}"
     o="$OUT/$(echo "$g" | tr / _ | sed 's/\.c$/.o/')"
     [ "$o" -nt "$f" ] && continue
-    extra=(); case " $(echo $DATA) " in *" $f "*) extra=(-Ibuild/us-notex);; esac
+    extra=() # logic-only builds used -Ibuild/us-notex here (1-byte textures)
     "$CC" ${extra[@]+"${extra[@]}"} "${CFLAGS[@]}" "$f" -o "$o" 2>> "$OUT/errors.log" || { echo "FAIL $f"; fail=$((fail+1)); }
 done
 echo "failures: $fail"

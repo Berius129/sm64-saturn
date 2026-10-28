@@ -30,12 +30,25 @@ struct SatScene {
 
 // Step 2: triangles from the game's own display lists, already projected (screen-centered
 // coordinates, +y down) and flat-colored.
-#define SAT_MAX_POLYS 2200
+#define SAT_MAX_POLYS 1990 // the VDP1 VRAM command area holds 2048 entries
+
+// N64 texture formats as fmt << 2 | siz (G_IM_FMT_*, G_IM_SIZ_*)
+#define SAT_TEX_NONE 0xFF
+#define SAT_TEX_RGBA16 ((0 << 2) | 2)
+#define SAT_TEX_RGBA32 ((0 << 2) | 3)
+#define SAT_TEX_IA4 ((3 << 2) | 0)
+#define SAT_TEX_IA8 ((3 << 2) | 1)
+#define SAT_TEX_IA16 ((3 << 2) | 2)
+#define SAT_TEX_I4 ((4 << 2) | 0)
+#define SAT_TEX_I8 ((4 << 2) | 1)
 
 struct SatPoly {
-    short x[3], y[3];
+    short x[4], y[4]; // VDP1 quad: texture corners (0,0) (w,0) (w,h) (0,h); x[3]==x[2] etc. if untextured
     unsigned short depth; // view-space distance, world units
-    unsigned short color; // RGB1555 with the MSB set
+    unsigned short color; // RGB1555 with the MSB set (used when untextured)
+    const void *tex;      // N64 texture data, or NULL
+    unsigned short tw, th;
+    unsigned char tfmt;   // SAT_TEX_*
 };
 
 struct SatPolyList {
