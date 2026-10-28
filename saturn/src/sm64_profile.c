@@ -122,3 +122,4 @@ void __real_geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clear
 void __wrap_geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clearColor) {
     MEASURE(P_GEO, __real_geo_process_root(node, b, c, clearColor));
 }
+

@@ -49,3 +49,6 @@ cd/CART.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
 	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .cart=alloc,load,contents -j .cart $< $@
 
 pre-build-iso: cd/CART.BIN
+
+# Relink when the decomp objects change (build_objs.sh rebuilds the archive)
+$(SH_BUILD_PATH)/$(SH_PROGRAM).elf: $(LIBSM64)

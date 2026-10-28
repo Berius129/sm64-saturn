@@ -7,7 +7,7 @@ CC="$ROOT/toolchain/sh2/bin/sh-elf-gcc"
 OUT="$ROOT/saturn/obj"
 cd "$ROOT/sm64"
 
-CFLAGS=(-c -Os -m2 -fsigned-char -std=gnu90 -nostdinc -fno-builtin -w -ffunction-sections -fdata-sections
+CFLAGS=(-c -Os -m2 -fsigned-char -fno-strict-aliasing -std=gnu90 -nostdinc -fno-builtin -w -ffunction-sections -fdata-sections
   -DTARGET_N64 -D_LANGUAGE_C -DVERSION_US=1 -DF3D_OLD=1 -DNON_MATCHING=1 -DAVOID_UB=1 -D_FINALROM=1
   -DNO_SEGMENTED_MEMORY
   -I../saturn/src -Iinclude -Ibuild/us -Ibuild/us/include -Isrc -I. -Iinclude/libc)

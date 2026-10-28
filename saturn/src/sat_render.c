@@ -18,7 +18,7 @@
 #define FAR_Z 16383
 #define MAX_COORD 640 // VDP1 time grows with polygon size; skip huge near-camera ones (no clipping yet)
 
-#define MAX_POLYS 2300
+#define MAX_POLYS 2300 // >= SAT_MAX_POLYS
 #define BUCKET_SHIFT 5
 #define BUCKET_COUNT ((FAR_Z >> BUCKET_SHIFT) + 1)
 
@@ -248,3 +248,47 @@ void sat_render_scene(const struct SatScene *s) {
     vdp1_sync();
 }
 
+
+// Step 2: draw the projected display-list triangles, far to near.
+void sat_render_polys(const struct SatPolyList *list) {
+    const int count = list->count < MAX_POLYS ? list->count : MAX_POLYS;
+
+    memset(_bucket_head, 0xFF, sizeof(_bucket_head));
+    for (int i = 0; i < count; i++) {
+        uint32_t bucket = list->polys[i].depth >> BUCKET_SHIFT;
+
+        if (bucket >= BUCKET_COUNT) {
+            bucket = BUCKET_COUNT - 1;
+        }
+        _next[i] = _bucket_head[bucket];
+        _bucket_head[bucket] = i;
+    }
+
+    vdp1_cmdt_t *cmd = &_list->cmdts[CMD_FIRST_POLY];
+    for (int k = BUCKET_COUNT - 1; k >= 0; k--) {
+        for (uint16_t i = _bucket_head[k]; i != NONE; i = _next[i]) {
+            const struct SatPoly *p = &list->polys[i];
+            const int16_vec2_t quad[4] = {
+                INT16_VEC2_INITIALIZER(p->x[0], p->y[0]), INT16_VEC2_INITIALIZER(p->x[1], p->y[1]),
+                INT16_VEC2_INITIALIZER(p->x[2], p->y[2]), INT16_VEC2_INITIALIZER(p->x[2], p->y[2]),
+            };
+            _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad);
+            cmd++;
+        }
+    }
+
+    sat_render_stats[0] = list->count;
+
+    sat_render_stats[3] = cmd - &_list->cmdts[CMD_FIRST_POLY];
+
+    vdp1_cmdt_end_set(cmd);
+    _list->count = (cmd - _list->cmdts) + 1;
+
+    if (vdp1_sync_busy()) {
+        sat_render_stats[3] = -1;
+        return;
+    }
+    vdp1_sync_cmdt_list_put(_list, 0);
+    vdp1_sync_render();
+    vdp1_sync();
+}

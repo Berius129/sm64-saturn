@@ -1,0 +1,248 @@
+// Phase 4, step 2: walks the F3D display list the game built this frame (gGfxPool->buffer)
+// and turns every G_TRI1 into a projected, flat-colored triangle for sat_render.c.
+//
+// Integer only: N64 Mtx are already 16.16 fixed point. Matrices follow the N64 row-vector
+// convention (clip = v * MV * P). No textures yet: each material (G_SETTIMG pointer) gets
+// a tint so surfaces stay distinguishable.
+#include <ultra64.h>
+#include "game/game_init.h"
+#include "sat_bridge.h"
+
+#define MAX_DL_DEPTH 18
+#define MAX_MTX_DEPTH 16
+#define NEAR_W (8 << 16) // reject triangles with a vertex closer than this (no clipping yet)
+#define MAX_COORD 640
+#define MAX_COMMANDS 30000 // safety net: a list that wanders into stub data never hits G_ENDDL
+
+typedef s32 XMat4[4][4]; // 16.16
+
+struct XVtx {
+    s16 x, y;
+    s32 w; // 16.16 view depth; <= NEAR_W means unusable
+    u8 r, g, b;
+};
+
+static struct SatPoly sPolys[SAT_MAX_POLYS] SAT_LWRAM;
+static s32 sPolyCount;
+static s32 sVerts, sNearRejects, sCoordRejects, sTris, sCulled;
+
+s32 gSatDlOverruns;
+
+static XMat4 sMvStack[MAX_MTX_DEPTH];
+static s32 sMvTop;
+static XMat4 sProj;
+static XMat4 sMvp;
+static struct XVtx sVtx[16];
+static u32 sGeometryMode;
+static u32 sTint; // RGB tint of the current material, 8 bits per channel
+
+static void mtx_decode(const Mtx *m, XMat4 out) {
+    const s16 *ip = (const s16 *) m;
+    const u16 *fp = (const u16 *) m + 16;
+    s32 i;
+
+    for (i = 0; i < 16; i++) {
+        out[i >> 2][i & 3] = ((s32) ip[i] << 16) | fp[i];
+    }
+}
+
+// out = a * b (16.16); out may alias neither input
+static void mtx_mul(XMat4 a, XMat4 b, XMat4 out) {
+    s32 i, j;
+
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            s64 sum = (s64) a[i][0] * b[0][j] + (s64) a[i][1] * b[1][j] + (s64) a[i][2] * b[2][j]
+                      + (s64) a[i][3] * b[3][j];
+            out[i][j] = (s32) (sum >> 16);
+        }
+    }
+}
+
+static void update_mvp(void) {
+    mtx_mul(sMvStack[sMvTop], sProj, sMvp);
+}
+
+static void cmd_mtx(u32 params, const Mtx *m) {
+    XMat4 loaded, tmp;
+
+    mtx_decode(m, loaded);
+    if (params & 0x01) { // G_MTX_PROJECTION
+        if (params & 0x02) {
+            bcopy(loaded, sProj, sizeof(XMat4));
+        } else {
+            mtx_mul(loaded, sProj, tmp);
+            bcopy(tmp, sProj, sizeof(XMat4));
+        }
+    } else {
+        if ((params & 0x04) && sMvTop < MAX_MTX_DEPTH - 1) { // G_MTX_PUSH
+            bcopy(sMvStack[sMvTop], sMvStack[sMvTop + 1], sizeof(XMat4));
+            sMvTop++;
+        }
+        if (params & 0x02) { // G_MTX_LOAD
+            bcopy(loaded, sMvStack[sMvTop], sizeof(XMat4));
+        } else {
+            mtx_mul(loaded, sMvStack[sMvTop], tmp);
+            bcopy(tmp, sMvStack[sMvTop], sizeof(XMat4));
+        }
+    }
+    update_mvp();
+}
+
+static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
+    s32 i;
+
+    for (i = 0; i < n && v0 + i < 16; i++) {
+        const Vtx_t *src = &v[i].v;
+        struct XVtx *dst = &sVtx[v0 + i];
+        s32 x = src->ob[0], y = src->ob[1], z = src->ob[2];
+        s64 cx = (s64) x * sMvp[0][0] + (s64) y * sMvp[1][0] + (s64) z * sMvp[2][0] + ((s64) sMvp[3][0]);
+        s64 cy = (s64) x * sMvp[0][1] + (s64) y * sMvp[1][1] + (s64) z * sMvp[2][1] + ((s64) sMvp[3][1]);
+        s64 cw = (s64) x * sMvp[0][3] + (s64) y * sMvp[1][3] + (s64) z * sMvp[2][3] + ((s64) sMvp[3][3]);
+
+        sVerts++;
+        dst->w = (s32) cw;
+        if (cw <= NEAR_W) {
+            sNearRejects++;
+            continue;
+        }
+        {
+            s32 xs = (s32) (cx >> 8), ys = (s32) (cy >> 8), ws = (s32) (cw >> 8);
+            s32 sx = xs * 160 / ws;
+            s32 sy = -(ys * 120 / ws);
+
+            if (sx < -MAX_COORD || sx > MAX_COORD || sy < -MAX_COORD || sy > MAX_COORD) {
+                dst->w = 0;
+                sCoordRejects++;
+                continue;
+            }
+            dst->x = sx;
+            dst->y = sy;
+        }
+        if (sGeometryMode & G_LIGHTING) {
+            // cn holds a model-space normal: cheap shade from how much it points up / toward +Z
+            s32 ny = ((const Vtx_tn *) src)->n[1], nz = ((const Vtx_tn *) src)->n[2];
+            s32 l = 150 + (ny + nz / 2) * 105 / 128;
+            l = l < 40 ? 40 : (l > 255 ? 255 : l);
+            dst->r = dst->g = dst->b = l;
+        } else {
+            dst->r = src->cn[0];
+            dst->g = src->cn[1];
+            dst->b = src->cn[2];
+        }
+    }
+}
+
+static void cmd_tri(s32 a, s32 b, s32 c) {
+    struct XVtx *v0 = &sVtx[a], *v1 = &sVtx[b], *v2 = &sVtx[c];
+    struct SatPoly *p;
+    s32 cross, r, g, bl;
+
+    sTris++;
+    if (v0->w <= NEAR_W || v1->w <= NEAR_W || v2->w <= NEAR_W || sPolyCount >= SAT_MAX_POLYS) {
+        return;
+    }
+    // Screen y points down, so N64 front faces (counter-clockwise) come out clockwise here
+    cross = (v1->x - v0->x) * (v2->y - v0->y) - (v1->y - v0->y) * (v2->x - v0->x);
+    if (cross <= 0 && (sGeometryMode & G_CULL_BACK)) {
+        sCulled++;
+        return;
+    }
+    p = &sPolys[sPolyCount++];
+    p->x[0] = v0->x;
+    p->y[0] = v0->y;
+    p->x[1] = v1->x;
+    p->y[1] = v1->y;
+    p->x[2] = v2->x;
+    p->y[2] = v2->y;
+    p->depth = (u16) (((v0->w >> 16) + (v1->w >> 16) + (v2->w >> 16)) / 3);
+    r = (v0->r + v1->r + v2->r) * ((sTint >> 16) & 0xFF) / (3 * 255);
+    g = (v0->g + v1->g + v2->g) * ((sTint >> 8) & 0xFF) / (3 * 255);
+    bl = (v0->b + v1->b + v2->b) * (sTint & 0xFF) / (3 * 255);
+    p->color = 0x8000 | ((bl >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
+}
+
+// A pastel-ish color derived from the texture pointer, so each material looks different
+static u32 tint_of(uintptr_t tex) {
+    u32 h = (u32) tex * 2654435761u;
+    u32 r = 140 + ((h >> 8) & 0x73), g = 140 + ((h >> 16) & 0x73), b = 140 + ((h >> 24) & 0x73);
+
+    return (r << 16) | (g << 8) | b;
+}
+
+
+static void run_dl(const Gfx *dl) {
+    const Gfx *stack[MAX_DL_DEPTH];
+    s32 sp = 0;
+    s32 budget = MAX_COMMANDS;
+
+    while (dl != NULL) {
+        if (--budget == 0) {
+            gSatDlOverruns++;
+            return;
+        }
+        u32 w0 = dl->words.w0;
+        uintptr_t w1 = dl->words.w1;
+
+        // F3D defines its immediate opcodes as negative numbers (G_IMMFIRST - n), so compare
+        // everything as an unsigned byte
+        switch ((u8) (w0 >> 24)) {
+            case (u8) G_MTX:
+                cmd_mtx((w0 >> 16) & 0xFF, (const Mtx *) w1);
+                break;
+            case (u8) G_VTX:
+                cmd_vtx((const Vtx *) w1, ((w0 >> 20) & 0xF) + 1, (w0 >> 16) & 0xF);
+                break;
+            case (u8) G_TRI1:
+                cmd_tri(((w1 >> 16) & 0xFF) / 10, ((w1 >> 8) & 0xFF) / 10, (w1 & 0xFF) / 10);
+                break;
+            case (u8) G_POPMTX:
+                if (sMvTop > 0) {
+                    sMvTop--;
+                    update_mvp();
+                }
+                break;
+            case (u8) G_DL:
+                if (((w0 >> 16) & 0xFF) == G_DL_PUSH && sp < MAX_DL_DEPTH) {
+                    stack[sp++] = dl + 1;
+                }
+                dl = (const Gfx *) w1;
+                continue;
+            case (u8) G_ENDDL:
+                dl = sp > 0 ? stack[--sp] : NULL;
+                continue;
+            case (u8) G_SETGEOMETRYMODE:
+                sGeometryMode |= w1;
+                break;
+            case (u8) G_CLEARGEOMETRYMODE:
+                sGeometryMode &= ~w1;
+                break;
+            case (u8) G_SETTIMG:
+                sTint = tint_of(w1);
+                break;
+            default:
+                break;
+        }
+        dl++;
+    }
+}
+
+void sm64_export_polys(struct SatPolyList *out) {
+    sPolyCount = sVerts = sNearRejects = sCoordRejects = sTris = sCulled = 0;
+    sMvTop = 0;
+    sGeometryMode = 0;
+    sTint = 0xFFFFFF;
+    bzero(sMvStack[0], sizeof(XMat4));
+    bzero(sProj, sizeof(XMat4));
+    update_mvp();
+
+    run_dl(gGfxPool->buffer);
+
+    out->polys = sPolys;
+    out->count = sPolyCount;
+    out->verts = sVerts;
+    out->near_rejects = sNearRejects;
+    out->coord_rejects = sCoordRejects;
+    out->tris = sTris;
+    out->culled = sCulled;
+}

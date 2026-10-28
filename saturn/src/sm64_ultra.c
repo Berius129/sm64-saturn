@@ -43,7 +43,9 @@ s32 osRecvMesg(OSMesgQueue *mq, OSMesg *msg, s32 flag) {
             return -1;
         }
         if (mq == &gGameVblankQueue) {
+            sat_crumb = "wait_vblank";
             sat_wait_vblank();
+            sat_crumb = "game";
         }
         if (msg != NULL) {
             *msg = NULL;
@@ -143,11 +145,21 @@ void osSetTime(OSTime time) {
 // Video: one call per frame, used as the per-frame hook.
 void osViSwapBuffer(UNUSED void *vaddr) {
     struct MarioState *m = &gMarioStates[0];
-    struct SatScene scene;
+    struct SatPolyList polys;
 
     sTime += osClockRate / 30 * 3 / 4; // CPU count ticks at 3/4 of the clock rate
-    sm64_export_scene(&scene);
-    sat_render_scene(&scene);
+    {
+        static int sCalls;
+        if (sCalls < 2) sat_mark("dl ini");
+        sat_crumb = "export_polys";
+        sm64_export_polys(&polys);
+        if (sCalls < 2) sat_mark("dl fin");
+        sat_crumb = "render_polys";
+        sat_render_polys(&polys);
+        if (sCalls < 2) sat_mark("vdp1 ok");
+        sCalls++;
+    }
+    sat_crumb = "end_frame";
     sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action, m->actionArg,
                   gCamera != NULL ? gCamera->cutscene : -1, gDialogID);
 }

@@ -35,6 +35,9 @@ static uint32_t _work_ticks;
 static uint32_t _worst_ticks;
 static uint32_t _vblank_phase;
 
+// Shown by libyaul's exception screen (patched in libyaul/libyaul/scu/bus/cpu/cpu_init.c)
+const char *sat_crumb;
+
 // Test mode (build with AUTOPLAY=1): while a dialog is open, press A every second so the intro
 // plays through unattended.
 #ifndef SAT_AUTOPLAY
@@ -254,6 +257,20 @@ void user_init(void) {
     vdp2_sync();
 }
 
+// The game gets its own stack: libyaul's master stack (0x06001E00-0x06004000, ~8 KB, shared
+// with interrupts, BIOS work area below it) overflowed once the display-list renderer added
+// call depth, corrupting return addresses.
+#define GAME_STACK_SIZE 16384
+static uint8_t _game_stack[GAME_STACK_SIZE] __aligned(16);
+
+static void __noreturn _game_main(void) {
+    sm64_init_memory(POOL_START, POOL_END);
+    sat_mark("memoria ok");
+    sm64_run();
+    while (true) {
+    }
+}
+
 int main(void) {
     dbgio_init();
     dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
@@ -266,9 +283,12 @@ int main(void) {
     dbgio_puts("\x1b[2J");
     sat_mark("cart ok");
 
-    sm64_init_memory(POOL_START, POOL_END);
-    sat_mark("memoria ok");
-    sm64_run();
-
-    return 0;
+    // Switch r15 to the game stack and never come back
+    __asm__ volatile("mov %0, r15\n\t"
+                     "jmp @%1\n\t"
+                     "nop"
+                     :
+                     : "r"(_game_stack + GAME_STACK_SIZE), "r"(_game_main)
+                     : "memory");
+    __builtin_unreachable();
 }
