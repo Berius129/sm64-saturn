@@ -12,7 +12,7 @@
 #define MAX_MTX_DEPTH 16
 #define NEAR_W (8 << 16) // reject triangles with a vertex closer than this (no clipping yet)
 #define MAX_COORD 640
-#define MAX_TILE_CELLS 48 // more repeats than this per triangle: stretch once instead
+#define MAX_TILE_CELLS 160 // more repeats than this per triangle: stretch once instead
 #define MAX_COMMANDS 30000 // safety net: a list that wanders into stub data never hits G_ENDDL
 
 typedef s32 XMat4[4][4]; // 16.16
