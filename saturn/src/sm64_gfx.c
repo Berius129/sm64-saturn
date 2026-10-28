@@ -1,9 +1,9 @@
-// Phase 4, step 2: walks the F3D display list the game built this frame (gGfxPool->buffer)
-// and turns every G_TRI1 into a projected, flat-colored triangle for sat_render.c.
+// Walks the F3D display list the game built this frame (gGfxPool->buffer) and turns every
+// G_TRI1 into projected VDP1 quads for sat_render.c: textured (one sprite per texture tile)
+// when a texture is bound, flat-colored otherwise.
 //
 // Integer only: N64 Mtx are already 16.16 fixed point. Matrices follow the N64 row-vector
-// convention (clip = v * MV * P). No textures yet: each material (G_SETTIMG pointer) gets
-// a tint so surfaces stay distinguishable.
+// convention (clip = v * MV * P).
 #include <ultra64.h>
 #include "game/game_init.h"
 #include "sat_bridge.h"
@@ -12,12 +12,14 @@
 #define MAX_MTX_DEPTH 16
 #define NEAR_W (8 << 16) // reject triangles with a vertex closer than this (no clipping yet)
 #define MAX_COORD 640
+#define MAX_TILE_CELLS 48 // more repeats than this per triangle: stretch once instead
 #define MAX_COMMANDS 30000 // safety net: a list that wanders into stub data never hits G_ENDDL
 
 typedef s32 XMat4[4][4]; // 16.16
 
 struct XVtx {
     s16 x, y;
+    s32 cx, cy, cw; // clip coordinates >> 8, kept for texture tiling
     s32 s, t; // texture coordinates in texels (after G_TEXTURE scale)
     s32 w; // 16.16 view depth; <= NEAR_W means unusable
     u8 r, g, b;
@@ -116,8 +118,11 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
             sNearRejects++;
             continue;
         }
+        dst->cx = (s32) (cx >> 8);
+        dst->cy = (s32) (cy >> 8);
+        dst->cw = (s32) (cw >> 8);
         {
-            s32 xs = (s32) (cx >> 8), ys = (s32) (cy >> 8), ws = (s32) (cw >> 8);
+            s32 xs = dst->cx, ys = dst->cy, ws = dst->cw;
             s32 sx = xs * 160 / ws;
             s32 sy = -(ys * 120 / ws);
 
@@ -188,10 +193,112 @@ static s32 orient_by_uv(struct SatPoly *p, struct XVtx *v0, struct XVtx *v1, str
     return TRUE;
 }
 
+static s32 floor_div(s32 a, s32 b) {
+    return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+// Clip coords (>> 8) to screen; FALSE if too close or too far off screen
+static s32 project(s32 cx, s32 cy, s32 cw, s16 *sx, s16 *sy) {
+    s32 x, y;
+
+    if (cw <= (NEAR_W >> 8)) {
+        return FALSE;
+    }
+    x = cx * 160 / cw;
+    y = -(cy * 120 / cw);
+    if (x < -MAX_COORD || x > MAX_COORD || y < -MAX_COORD || y > MAX_COORD) {
+        return FALSE;
+    }
+    *sx = x;
+    *sy = y;
+    return TRUE;
+}
+
+// Textures that repeat across a triangle: split it into one sprite per texture tile.
+// The UV -> clip-space mapping is affine over the triangle, so each tile's corners are
+// placed exactly (perspective included). A tile is drawn whole by the triangle that holds
+// its center; the part outside lands on the neighbouring triangle of the same surface,
+// which shows the same texels. Returns FALSE to fall back to a single stretched sprite.
+static s32 emit_tiled(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2, u16 color) {
+    const s32 tw = sTexW, th = sTexH;
+    s32 smin, smax, tmin, tmax, i0, i1, j0, j1, i, j, k;
+    s32 e1s, e1t, e2s, e2t, det;
+
+    if (tw == 0 || th == 0) {
+        return FALSE;
+    }
+    smin = MIN(v0->s, MIN(v1->s, v2->s));
+    smax = MAX(v0->s, MAX(v1->s, v2->s));
+    tmin = MIN(v0->t, MIN(v1->t, v2->t));
+    tmax = MAX(v0->t, MAX(v1->t, v2->t));
+    i0 = floor_div(smin, tw);
+    i1 = floor_div(smax - 1, tw);
+    j0 = floor_div(tmin, th);
+    j1 = floor_div(tmax - 1, th);
+    if ((i1 == i0 && j1 == j0) || (i1 - i0 + 1) * (j1 - j0 + 1) > MAX_TILE_CELLS) {
+        return FALSE;
+    }
+    e1s = v1->s - v0->s;
+    e1t = v1->t - v0->t;
+    e2s = v2->s - v0->s;
+    e2t = v2->t - v0->t;
+    det = e1s * e2t - e2s * e1t;
+    if (det == 0) {
+        return FALSE;
+    }
+
+    for (j = j0; j <= j1; j++) {
+        for (i = i0; i <= i1; i++) {
+            // Is the tile center inside the triangle (in UV)?
+            s32 ds = (i * tw + tw / 2) - v0->s, dt = (j * th + th / 2) - v0->t;
+            s32 na = ds * e2t - dt * e2s, nb = e1s * dt - e1t * ds;
+            s32 inside = det > 0 ? (na >= 0 && nb >= 0 && na + nb <= det)
+                                 : (na <= 0 && nb <= 0 && na + nb >= det);
+            struct SatPoly *p;
+            s32 wsum = 0;
+
+            if (!inside || sPolyCount >= SAT_MAX_POLYS) {
+                continue;
+            }
+            p = &sPolys[sPolyCount];
+            for (k = 0; k < 4; k++) {
+                // Corner order A(0,0) B(w,0) C(w,h) D(0,h)
+                s32 cs = (i + (k == 1 || k == 2)) * tw, ct = (j + (k >= 2)) * th;
+                s64 a, b;
+                s32 cx, cy, cw;
+
+                ds = cs - v0->s;
+                dt = ct - v0->t;
+                a = (s64) (ds * e2t - dt * e2s);
+                b = (s64) (e1s * dt - e1t * ds);
+                cx = v0->cx + (s32) ((a * (v1->cx - v0->cx) + b * (v2->cx - v0->cx)) / det);
+                cy = v0->cy + (s32) ((a * (v1->cy - v0->cy) + b * (v2->cy - v0->cy)) / det);
+                cw = v0->cw + (s32) ((a * (v1->cw - v0->cw) + b * (v2->cw - v0->cw)) / det);
+                if (!project(cx, cy, cw, &p->x[k], &p->y[k])) {
+                    break;
+                }
+                wsum += cw >> 8;
+            }
+            if (k < 4) {
+                continue;
+            }
+            p->depth = (u16) (wsum / 4);
+            p->color = color;
+            p->tex = sTex;
+            p->tfmt = sTexFmt;
+            p->tw = tw;
+            p->th = th;
+            sPolyCount++;
+        }
+    }
+    return TRUE;
+}
+
 static void cmd_tri(s32 a, s32 b, s32 c) {
     struct XVtx *v0 = &sVtx[a], *v1 = &sVtx[b], *v2 = &sVtx[c];
     struct SatPoly *p;
     s32 cross, r, g, bl;
+    u16 color;
 
     sTris++;
     if (v0->w <= NEAR_W || v1->w <= NEAR_W || v2->w <= NEAR_W || sPolyCount >= SAT_MAX_POLYS) {
@@ -201,6 +308,13 @@ static void cmd_tri(s32 a, s32 b, s32 c) {
     cross = (v1->x - v0->x) * (v2->y - v0->y) - (v1->y - v0->y) * (v2->x - v0->x);
     if (cross <= 0 && (sGeometryMode & G_CULL_BACK)) {
         sCulled++;
+        return;
+    }
+    r = (v0->r + v1->r + v2->r) * ((sTint >> 16) & 0xFF) / (3 * 255);
+    g = (v0->g + v1->g + v2->g) * ((sTint >> 8) & 0xFF) / (3 * 255);
+    bl = (v0->b + v1->b + v2->b) * (sTint & 0xFF) / (3 * 255);
+    color = 0x8000 | ((bl >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
+    if (sTextureOn && sTex != NULL && emit_tiled(v0, v1, v2, color)) {
         return;
     }
     p = &sPolys[sPolyCount++];
@@ -213,10 +327,7 @@ static void cmd_tri(s32 a, s32 b, s32 c) {
     p->x[3] = v2->x;
     p->y[3] = v2->y;
     p->depth = (u16) (((v0->w >> 16) + (v1->w >> 16) + (v2->w >> 16)) / 3);
-    r = (v0->r + v1->r + v2->r) * ((sTint >> 16) & 0xFF) / (3 * 255);
-    g = (v0->g + v1->g + v2->g) * ((sTint >> 8) & 0xFF) / (3 * 255);
-    bl = (v0->b + v1->b + v2->b) * (sTint & 0xFF) / (3 * 255);
-    p->color = 0x8000 | ((bl >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
+    p->color = color;
     if (sTextureOn && sTex != NULL && orient_by_uv(p, v0, v1, v2)) {
         p->tex = sTex;
         p->tfmt = sTexFmt;
