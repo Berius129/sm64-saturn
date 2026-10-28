@@ -38,13 +38,15 @@ static XMat4 sProj;
 static XMat4 sMvp;
 static struct XVtx sVtx[16];
 static u32 sGeometryMode;
-static u32 sTint; // RGB tint of the current material, 8 bits per channel
 static uintptr_t sTimg;  // last G_SETTIMG address (what G_LOADBLOCK pulls into TMEM)
 static const void *sTex; // texture bound to the render tile
 static u8 sTexFmt = SAT_TEX_NONE;
 static u16 sTexW, sTexH;
 static s32 sTextureOn;
 static u32 sTexScaleS = 0xFFFF, sTexScaleT = 0xFFFF; // G_TEXTURE scale, 0.16
+// Lights from gsSPSetLights1: L0 = diffuse color + direction, L1 = ambient color
+static u8 sLightCol[3] = { 255, 255, 255 }, sAmbientCol[3] = { 128, 128, 128 };
+static s8 sLightDir[3] = { 0x28, 0x28, 0x28 };
 
 static void mtx_decode(const Mtx *m, XMat4 out) {
     const s16 *ip = (const s16 *) m;
@@ -154,11 +156,19 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
             sCoordRejects++;
         }
         if (sGeometryMode & G_LIGHTING) {
-            // cn holds a model-space normal: cheap shade from how much it points up / toward +Z
-            s32 ny = ((const Vtx_tn *) src)->n[1], nz = ((const Vtx_tn *) src)->n[2];
-            s32 l = 150 + (ny + nz / 2) * 105 / 128;
-            l = l < 40 ? 40 : (l > 255 ? 255 : l);
-            dst->r = dst->g = dst->b = l;
+            // cn holds a model-space normal. The RSP lights in view space; using the model-space
+            // normal against the fixed light direction is a cheap stand-in.
+            const s8 *nrm = ((const Vtx_tn *) src)->n;
+            s32 d = (nrm[0] * sLightDir[0] + nrm[1] * sLightDir[1] + nrm[2] * sLightDir[2]) >> 7;
+            s32 r, gg, bb;
+
+            d = d < 0 ? 0 : (d > 127 ? 127 : d);
+            r = sAmbientCol[0] + sLightCol[0] * d / 127;
+            gg = sAmbientCol[1] + sLightCol[1] * d / 127;
+            bb = sAmbientCol[2] + sLightCol[2] * d / 127;
+            dst->r = r > 255 ? 255 : r;
+            dst->g = gg > 255 ? 255 : gg;
+            dst->b = bb > 255 ? 255 : bb;
         } else {
             dst->r = src->cn[0];
             dst->g = src->cn[1];
@@ -341,9 +351,9 @@ static void draw_tri(struct XVtx *v0, struct XVtx *v1, struct XVtx *v2) {
         sCulled++;
         return;
     }
-    r = (v0->r + v1->r + v2->r) * ((sTint >> 16) & 0xFF) / (3 * 255);
-    g = (v0->g + v1->g + v2->g) * ((sTint >> 8) & 0xFF) / (3 * 255);
-    bl = (v0->b + v1->b + v2->b) * (sTint & 0xFF) / (3 * 255);
+    r = (v0->r + v1->r + v2->r) / 3;
+    g = (v0->g + v1->g + v2->g) / 3;
+    bl = (v0->b + v1->b + v2->b) / 3;
     color = 0x8000 | ((bl >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
     if (sTextureOn && sTex != NULL && emit_tiled(v0, v1, v2, color)) {
         return;
@@ -450,14 +460,6 @@ static void cmd_tri(s32 a, s32 b, s32 c) {
     }
 }
 
-// A pastel-ish color derived from the texture pointer, so each material looks different
-static u32 tint_of(uintptr_t tex) {
-    u32 h = (u32) tex * 2654435761u;
-    u32 r = 140 + ((h >> 8) & 0x73), g = 140 + ((h >> 16) & 0x73), b = 140 + ((h >> 24) & 0x73);
-
-    return (r << 16) | (g << 8) | b;
-}
-
 
 static void run_dl(const Gfx *dl) {
     const Gfx *stack[MAX_DL_DEPTH];
@@ -506,9 +508,27 @@ static void run_dl(const Gfx *dl) {
                 sGeometryMode &= ~w1;
                 break;
             case (u8) G_SETTIMG:
-                sTint = tint_of(w1);
                 sTimg = w1;
                 break;
+            case (u8) G_MOVEMEM: {
+                const Light_t *l = (const Light_t *) w1;
+                switch ((w0 >> 16) & 0xFF) {
+                    case G_MV_L0:
+                        sLightCol[0] = l->col[0];
+                        sLightCol[1] = l->col[1];
+                        sLightCol[2] = l->col[2];
+                        sLightDir[0] = l->dir[0];
+                        sLightDir[1] = l->dir[1];
+                        sLightDir[2] = l->dir[2];
+                        break;
+                    case G_MV_L1:
+                        sAmbientCol[0] = l->col[0];
+                        sAmbientCol[1] = l->col[1];
+                        sAmbientCol[2] = l->col[2];
+                        break;
+                }
+                break;
+            }
             case (u8) G_LOADBLOCK:
             case (u8) G_LOADTILE:
                 // SM64 sets the render tile once per material group and then swaps textures
@@ -542,7 +562,6 @@ void sm64_export_polys(struct SatPolyList *out) {
     sPolyCount = sVerts = sNearRejects = sCoordRejects = sTris = sCulled = 0;
     sMvTop = 0;
     sGeometryMode = 0;
-    sTint = 0xFFFFFF;
     sTex = NULL;
     sTextureOn = 0;
     bzero(sMvStack[0], sizeof(XMat4));
