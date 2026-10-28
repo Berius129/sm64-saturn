@@ -63,3 +63,7 @@ must keep that step.
 
 Mednafen needs `-ss.cart extram4`. On a keyboard without a numpad, remap the pad in
 `~/.mednafen/mednafen.cfg` (e.g. A/B/C → J/K/L).
+
+Local libyaul patch (exception screen shows a breadcrumb and a stack dump):
+`git -C libyaul apply ../saturn/patches/libyaul-exception-stackdump.patch`, then rebuild libyaul.
+The decomp must be built with `-fno-strict-aliasing` (it type-puns floats as integers).

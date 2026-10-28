@@ -1,0 +1,26 @@
+diff --git a/libyaul/scu/bus/cpu/cpu_init.c b/libyaul/scu/bus/cpu/cpu_init.c
+index 3d2814a..57b2fc9 100644
+--- a/libyaul/scu/bus/cpu/cpu_init.c
++++ b/libyaul/scu/bus/cpu/cpu_init.c
+@@ -134,4 +134,21 @@ _exception_message_puts(const cpu_registers_t * restrict regs,
+                  ((regs->sr >> 4) & 0x01UL),
+                  ((regs->sr >> 1) & 0x01UL),
+                  ((regs->sr >> 0) & 0x01UL));
++
++    /* sm64-saturn: breadcrumb from the program (optional) and a raw stack dump, so return
++     * addresses of the functions in flight can be mapped back with the symbol file */
++    extern const char *sat_crumb __attribute__((weak));
++
++    if (&sat_crumb != NULL && sat_crumb != NULL) {
++        dbgio_printf("crumb: %s\n", sat_crumb);
++    }
++
++    const uint32_t *stack = (const uint32_t *)(regs->sp & ~3UL);
++
++    if ((((uintptr_t)stack) >> 24) == 0x06) {
++        for (uint32_t i = 0; i < 32; i += 4) {
++            dbgio_printf("%08lX %08lX %08lX %08lX\n", (uintptr_t)stack[i], (uintptr_t)stack[i + 1],
++                         (uintptr_t)stack[i + 2], (uintptr_t)stack[i + 3]);
++        }
++    }
+ }
