@@ -21,12 +21,18 @@ enum {
     P_CEIL,
     P_OBJ_COLLISION,
     P_GEO,
+    P_MTX_MUL,
+    P_MTX_F2L,
+    P_MTX_RZXY,
+    P_EXPORT,    // our display list interpreter (sm64_gfx.c)
+    P_VDP1,      // sort + texture cache + VDP1 command list (sat_render.c)
     P_COUNT
 };
 
 static const char *const sNames[P_COUNT] = {
     "logica", "render N64", " objetos", "  mario", " camara", " find_floor", " find_walls",
-    " find_ceil", " col. objetos", " geo_process",
+    " find_ceil", " col. objetos", " geo_process", "  mtxf_mul", "  guMtxF2L", "  mtxf_rot_zxy",
+    "export dl", "vdp1",
 };
 
 static u32 sTicks[P_COUNT];
@@ -123,3 +129,30 @@ void __wrap_geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clear
     MEASURE(P_GEO, __real_geo_process_root(node, b, c, clearColor));
 }
 
+
+#include "engine/math_util.h"
+
+void __real_mtxf_mul(Mat4 dest, Mat4 a, Mat4 b);
+void __wrap_mtxf_mul(Mat4 dest, Mat4 a, Mat4 b) {
+    MEASURE(P_MTX_MUL, __real_mtxf_mul(dest, a, b));
+}
+
+void __real_guMtxF2L(float mf[4][4], Mtx *m);
+void __wrap_guMtxF2L(float mf[4][4], Mtx *m) {
+    MEASURE(P_MTX_F2L, __real_guMtxF2L(mf, m));
+}
+
+void __real_mtxf_rotate_zxy_and_translate(Mat4 dest, Vec3f translate, Vec3s rotate);
+void __wrap_mtxf_rotate_zxy_and_translate(Mat4 dest, Vec3f translate, Vec3s rotate) {
+    MEASURE(P_MTX_RZXY, __real_mtxf_rotate_zxy_and_translate(dest, translate, rotate));
+}
+
+void __real_sm64_export_polys(struct SatPolyList *out);
+void __wrap_sm64_export_polys(struct SatPolyList *out) {
+    MEASURE(P_EXPORT, __real_sm64_export_polys(out));
+}
+
+void __real_sat_render_polys(const struct SatPolyList *list);
+void __wrap_sat_render_polys(const struct SatPolyList *list) {
+    MEASURE(P_VDP1, __real_sat_render_polys(list));
+}

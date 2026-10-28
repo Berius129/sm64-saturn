@@ -49,6 +49,10 @@ static int _dialog_open;
 #ifndef SAT_DEBUG_TEXT
 #define SAT_DEBUG_TEXT 0
 #endif
+// Profile table over the scene (build with PROFILE=1)
+#ifndef SAT_PROFILE_TEXT
+#define SAT_PROFILE_TEXT 0
+#endif
 
 static uint32_t _ticks_to_us(uint32_t ticks) {
     return (ticks * FRT_TICK_NS) / 1000;
@@ -61,10 +65,10 @@ unsigned short sat_ticks(void) {
 // Averages per frame over the report window, drawn below the frame info.
 void sat_show_profile(const char *const *names, const unsigned int *ticks, const unsigned int *calls,
                       int count, int frames) {
-    if (!SAT_DEBUG_TEXT) {
+    if (!SAT_DEBUG_TEXT && !SAT_PROFILE_TEXT) {
         return;
     }
-    dbgio_printf("\x1b[19;1H perfil (promedio por frame, %i frames)\n", frames);
+    dbgio_printf("\x1b[%i;1H perfil (promedio por frame, %i frames)\n", SAT_DEBUG_TEXT ? 19 : 2, frames);
     for (int i = 0; i < count; i++) {
         const uint32_t us = _ticks_to_us(ticks[i] / frames);
         dbgio_printf(" %-14s %3lu.%01lu ms  %5u llamadas\n", names[i], us / 1000, (us % 1000) / 100,
