@@ -25,11 +25,14 @@ SH_SPECS:= $(THIS_ROOT)/sm64sat.specs yaul-main.specs
 AUTOPLAY?= 0
 DEBUG_TEXT?= 0
 PROFILE?= 0
+BENCH?= 0
+PCPROF?= 0
+WARP?= 0
 SH_CFLAGS+= -Os -I$(THIS_ROOT)/src -DSAT_AUTOPLAY=$(AUTOPLAY) -DSAT_DEBUG_TEXT=$(DEBUG_TEXT) \
-	-DSAT_PROFILE_TEXT=$(PROFILE)
+	-DSAT_PROFILE_TEXT=$(PROFILE) -DSAT_BENCH_FRAME=$(BENCH) -DSAT_PCPROF=$(PCPROF) -DSAT_WARP_FRAME=$(WARP)
 PROFILE_WRAPS:= update_objects execute_mario_action update_camera find_floor find_wall_collisions \
 	find_ceil load_object_collision_model geo_process_root \
-	mtxf_mul guMtxF2L mtxf_rotate_zxy_and_translate sm64_export_polys sat_render_polys
+	mtxf_mul guMtxF2L mtxf_rotate_zxy_and_translate
 SH_LDFLAGS+= $(foreach f,$(PROFILE_WRAPS),-Wl,--wrap=$(f))
 SH_LDFLAGS+= -Wl,--start-group $(LIBSM64) -lyaul -lgcc -Wl,--end-group
 

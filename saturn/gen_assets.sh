@@ -41,6 +41,11 @@ done
 echo "== level headers"
 "$CPP" -P -Wno-trigraphs "${DEFS[@]}" -Iinclude -I. -I$B levels/level_headers.h.in | sed -E 's|(.+)|#include "\1"|' > $B/include/level_headers.h
 
+echo "== mario animations, demo data"
+mkdir -p $B/assets
+python3 tools/mario_anims_converter.py > $B/assets/mario_anim_data.c
+python3 tools/demo_data_converter.py assets/demo_data.json -Iinclude -I$B -I$B/include -Isrc -I. "${DEFS[@]}" > $B/assets/demo_data.c
+
 echo "== no-texture variants (logic-only builds: textures shrink to one byte)"
 N=build/us-notex
 find $B -name '*.inc.c' | grep -E '\.(rgba16|rgba32|ia1|ia4|ia8|ia16|i4|i8)\.inc\.c$' | while IFS= read -r f; do

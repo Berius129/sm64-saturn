@@ -12,6 +12,11 @@ struct SatPad {
 // Places a zero-initialized buffer in low work RAM (see sm64sat.x)
 #define SAT_LWRAM __attribute__((section(".lwram")))
 
+// The two SH-2 have a cache each, and neither sees what the other wrote to a line it already
+// holds. Memory is always current (the caches write through), so data the other CPU wrote is
+// read through the cache-through mirror of its address.
+#define SAT_UNCACHED(p) ((__typeof__(p)) ((unsigned long) (p) | 0x20000000))
+
 enum SatTriKind { SAT_TRI_FLOOR, SAT_TRI_WALL, SAT_TRI_CEIL, SAT_TRI_OBJECT };
 
 struct SatTri {
@@ -33,7 +38,9 @@ struct SatScene {
 #define SAT_MAX_POLYS 1990 // the VDP1 VRAM command area holds 2048 entries
 
 // N64 texture formats as fmt << 2 | siz (G_IM_FMT_*, G_IM_SIZ_*)
-#define SAT_TEX_NONE 0xFF
+#define SAT_TEX_NONE 0x1F
+#define SAT_TEX_FMT 0x1F // the format part of SatPoly.tfmt; the rest are flags
+#define SAT_TEX_XLU 0x20 // flag: translucent (VDP1 half-transparency)
 #define SAT_TEX_RGBA16 ((0 << 2) | 2)
 #define SAT_TEX_RGBA32 ((0 << 2) | 3)
 #define SAT_TEX_IA4 ((3 << 2) | 0)
@@ -41,24 +48,45 @@ struct SatScene {
 #define SAT_TEX_IA16 ((3 << 2) | 2)
 #define SAT_TEX_I4 ((4 << 2) | 0)
 #define SAT_TEX_I8 ((4 << 2) | 1)
+#define SAT_TEX_CROP 0x40 // flag, see SatPoly.crop
+#define SAT_TEX_TINT 0x80 // flag: the texels are multiplied by SatPoly.tint
 
 struct SatPoly {
-    short x[4], y[4]; // VDP1 quad: texture corners (0,0) (w,0) (w,h) (0,h); x[3]==x[2] etc. if untextured
+    // VDP1 quad: texture corners (0,0) (w,0) (w,h) (0,h), corner 3 == corner 2 if untextured.
+    // Each is x << 16 | (y & 0xFFFF), laid out like an int16_vec2_t (big-endian).
+    int xy[4];
+    // Gouraud table for textured quads, one RGB1555 entry per corner: each 5-bit channel is
+    // an offset added to the texel, 16 = unchanged. SAT_SHADE_NEUTRAL everywhere = no shading.
+    // Word-aligned, as are depth and tw: sm64_gfx.c writes these pairs as single words.
+    unsigned short shade[4];
     unsigned short depth; // view-space distance, world units
     unsigned short color; // RGB1555 with the MSB set (used when untextured)
     const void *tex;      // N64 texture data, or NULL
     unsigned short tw, th;
-    unsigned char tfmt;   // SAT_TEX_*
-    // Gouraud table for textured quads, one RGB1555 entry per corner: each 5-bit channel is
-    // an offset added to the texel, 16 = unchanged. SAT_SHADE_NEUTRAL everywhere = no shading.
-    unsigned short shade[4];
+    unsigned char tfmt;   // SAT_TEX_*, | SAT_TEX_XLU, | SAT_TEX_CROP for a cut-out (crop[] below)
+    // SAT_TEX_CROP: the texture is the part of tex (crop[0] * 8 by crop[1] texels) that starts at
+    // texel (crop[2], crop[3]) and is tw by th, wrapping; texels outside the triangle with
+    // texel coordinates (crop[4], crop[5]), (crop[6], crop[7]), (crop[8], crop[9]) in it are
+    // transparent. Otherwise crop[0] * 8 by crop[1] is still tex's size, and a tw by th bigger
+    // than that is tex repeated (2 x 2 on big walls, fewer polygons).
+    unsigned char crop[10];
+    // SAT_TEX_TINT: an RGB 3-3-2 color the texels are multiplied by (the N64 environment or
+    // primitive color: text)
+    unsigned char tint;
 };
 
 #define SAT_SHADE_NEUTRAL 0xC210
+// SatPoly.depth values that are not distances (orthographic projection): drawn before or after
+// everything else, in list order
+#define SAT_DEPTH_OVERLAY 0
+#define SAT_DEPTH_BACKGROUND 0xFFFF
 
 struct SatPolyList {
-    const struct SatPoly *polys;
+    struct SatPoly *polys;
     int count;
+    // Tiled triangles the slave left to the master (sm64_tile_deferred())
+    const void *deferred;
+    int deferred_count;
     // diagnostics
     int verts, near_rejects, coord_rejects, tris, culled;
 };
@@ -76,16 +104,32 @@ extern const char *sat_crumb;
 unsigned short sat_ticks(void);
 void sat_show_profile(const char *const *names, const unsigned int *ticks, const unsigned int *calls,
                       int count, int frames);
+// Draws the frame the slave SH-2 interpreted last and starts it on this display list.
+void sat_present(const void *displayList);
+// Ticks spent since the last call (clears them). Only while the slave is idle.
+enum { SAT_TICKS_WAIT, SAT_TICKS_SUBMIT, SAT_TICKS_EXPORT, SAT_TICKS_TILE, SAT_TICKS_VDP1, SAT_TICKS_FRAME, SAT_TICKS_COUNT };
+void sat_frame_ticks(unsigned int ticks[SAT_TICKS_COUNT]);
 
 // Decomp side (sm64_init.c)
 void sm64_init_memory(void *poolStart, void *poolEnd);
 void sm64_run(void);
 void sm64_export_scene(struct SatScene *scene);
-void sm64_export_polys(struct SatPolyList *out);
+void sm64_export_polys(const void *displayList, struct SatPolyList *out);
+// Master side: tiles the triangles the slave handed over, appending to the list; returns
+// how many tiles. gSatTileShare (out of 256) is how much tile work the slave hands over.
+int sm64_tile_deferred(struct SatPolyList *list);
+extern unsigned int gSatTileShare;
+// Once per frame, while the slave SH-2 is idle: the profile report
+void sm64_profile_frame(void);
 
 // Saturn side (sat_render.c)
 void sat_render_init(void);
 void sat_render_scene(const struct SatScene *scene);
 void sat_render_polys(const struct SatPolyList *list);
+void sat_render_submit(void);
+// Texture cache use: entries and VRAM KB now, entries dropped so far; since the last call:
+// textures converted, their VRAM KB, cache relayouts (_tex_frame_start())
+void sat_render_tex_stats(unsigned int *entries, unsigned int *kb, unsigned int *flushes, unsigned int *converted,
+                          unsigned int *converted_kb, unsigned int *relayouts);
 
 #endif

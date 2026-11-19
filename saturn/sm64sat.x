@@ -33,6 +33,12 @@ SECTIONS
      *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)
      *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
      *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
+     *(.cart.symtab) /* PCPROF builds only (sat_main.c) */
+     /* Object behaviors: most belong to levels not ported yet, and HWRAM ran out when the
+      * castle's inside came in. Run from the cart, through the cache. */
+     *libsm64.a:src_game_behavior_actions.o(.text .text.*)
+     *libsm64.a:src_game_obj_behaviors.o(.text .text.*)
+     *libsm64.a:src_game_obj_behaviors_2.o(.text .text.*)
      . = ALIGN (2048);
      PROVIDE (___cart_end = .);
   } > cart

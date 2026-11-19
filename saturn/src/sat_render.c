@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sat_bridge.h"
+#include "sat_texconv.h"
 
 #define SCREEN_W 320
 #define SCREEN_H 240
@@ -20,9 +21,24 @@
 
 #define MAX_POLYS 2000 // >= SAT_MAX_POLYS; header + polys + end must fit the 2048-entry VRAM area
 #define BUCKET_SHIFT 5
-#define BUCKET_COUNT ((FAR_Z >> BUCKET_SHIFT) + 1)
+// Depth sort buckets: 4 units apart up to NEAR_SORT_Z, 32 beyond, so that close-ups (the
+// intro's Peach is 140 units from the camera) still sort their parts apart
+#define NEAR_SORT_Z 1024
+#define NEAR_BUCKETS (NEAR_SORT_Z >> 2)
+#define BUCKET_COUNT (NEAR_BUCKETS + ((FAR_Z - NEAR_SORT_Z) >> BUCKET_SHIFT) + 1)
 
-enum { CMD_SYSTEM_CLIP, CMD_LOCAL_COORD, CMD_FIRST_POLY };
+static inline uint32_t _depth_bucket(uint32_t depth) {
+    const uint32_t b = depth < NEAR_SORT_Z ? depth >> 2 : NEAR_BUCKETS + ((depth - NEAR_SORT_Z) >> BUCKET_SHIFT);
+
+    return b < BUCKET_COUNT ? b : BUCKET_COUNT - 1;
+}
+
+// CMD_CLEAR: a polygon over the whole screen in the background color. The VDP1 can erase the
+// frame buffer by itself, but with a variable frame rate libyaul has it erase during VBLANK
+// only, which is too short for 320x240: the lower half kept old frames wherever nothing was
+// drawn (the intro's sky).
+enum { CMD_SYSTEM_CLIP, CMD_LOCAL_COORD, CMD_CLEAR, CMD_FIRST_POLY };
+#define BACKGROUND RGB1555(1, 2, 3, 8)
 
 #define Q14 16384
 
@@ -31,9 +47,14 @@ enum { CMD_SYSTEM_CLIP, CMD_LOCAL_COORD, CMD_FIRST_POLY };
 static vdp1_cmdt_t _cmdts[CMD_FIRST_POLY + MAX_POLYS + 2] __aligned(32);
 static vdp1_cmdt_list_t _list_storage = { .cmdts = _cmdts };
 static vdp1_cmdt_list_t *const _list = &_list_storage;
+// Commands in the list sat_render_polys() built
+static uint32_t _cmd_count;
 
 static int16_vec2_t _proj[MAX_POLYS][3] SAT_LWRAM;
-static uint16_t _bucket_head[BUCKET_COUNT];
+// + two in list order, see sat_render_polys()
+#define BUCKET_OVERLAY BUCKET_COUNT
+#define BUCKET_BACKGROUND (BUCKET_COUNT + 1)
+static uint16_t _bucket_head[BUCKET_COUNT + 2];
 static uint16_t _next[MAX_POLYS] SAT_LWRAM;
 #define NONE 0xFFFF
 
@@ -47,121 +68,360 @@ static const uint8_t _base[4][3] = {
 
 // Untextured polygons need ECD|SPD set in PMOD, which vdp1_cmdt_draw_mode_set() adds for them;
 // with PMOD = 0 the VDP1 treats every pixel as transparent and draws nothing.
-static void _polygon(vdp1_cmdt_t *cmd, rgb1555_t color, const int16_vec2_t *quad) {
+// Translucent surfaces (xlu) use mesh (every other pixel) rather than half-transparency: the
+// VDP1 draws some pixels of a distorted sprite twice, and blending them twice shows as a grid of
+// lines.
+static inline vdp1_cmdt_cc_t _cc(uint32_t gouraud) {
+    return gouraud ? VDP1_CMDT_CC_GOURAUD : VDP1_CMDT_CC_REPLACE;
+}
+
+// gouraud: VRAM offset of a Gouraud table, 0 for none.
+static void _polygon(vdp1_cmdt_t *cmd, rgb1555_t color, const int16_vec2_t *quad, uint32_t gouraud, uint32_t xlu) {
     vdp1_cmdt_polygon_set(cmd);
-    vdp1_cmdt_draw_mode_set(cmd, (vdp1_cmdt_draw_mode_t) { .raw = 0 });
+    vdp1_cmdt_draw_mode_set(cmd, (vdp1_cmdt_draw_mode_t) {
+        .mesh_enable = xlu != 0,
+        .cc_mode = _cc(gouraud),
+    });
+    if (gouraud) {
+        vdp1_cmdt_gouraud_base_set(cmd, gouraud);
+    }
     vdp1_cmdt_color_set(cmd, color);
     vdp1_cmdt_vtx_set(cmd, quad);
 }
 
 // ---- Texture cache: N64 textures converted to RGB1555 in VDP1 VRAM on first use ----
+// Cut-outs (SAT_TEX_CROP, see sm64_gfx.c) are entries of their own.
+//
+// VRAM is filled as a ring, in allocation order: when a new texture needs room, the oldest
+// entries in its way are dropped, a few at a time, rather than the whole cache at once (which
+// meant converting every texture in view again on one frame). An entry the frame being built
+// already uses is never dropped: overwriting it would draw the polygons before it with the
+// wrong texture; that frame then draws further new textures untextured.
 
-#define TEX_CACHE_SIZE 256
+#define TEX_CACHE_SIZE 1024
+#define TEX_HASH_SIZE 1024
 
 struct tex_entry {
     const void *src;
+    uint32_t vram;    // byte offset into VDP1 VRAM
+    uint32_t bytes;   // VRAM taken, rounded up
+    uint32_t used;    // _tex_frame when last used
     uint16_t w, h;
+    uint16_t next;    // next entry in its hash chain, index + 1 (0: none)
+    uint16_t slot;    // its hash chain
+    uint16_t anext;   // next entry up in VRAM (free entries: the next free one), index + 1
+    uint16_t aprev;   // previous entry down in VRAM, index + 1
     uint8_t fmt;
-    uint32_t vram; // byte offset into VDP1 VRAM
+    uint8_t crop[10]; // SatPoly.crop, for cut-outs
+    uint8_t tint;     // SatPoly.tint, for SAT_TEX_TINT
 };
 
-static struct tex_entry _tex[TEX_CACHE_SIZE];
+// In LWRAM: HWRAM is full, and this is read once per textured polygon
+static struct tex_entry _tex[TEX_CACHE_SIZE] SAT_LWRAM;
+// Hash chains over _tex: index + 1, 0 = empty
+static uint16_t _tex_hash[TEX_HASH_SIZE] SAT_LWRAM;
+// Live entries, chained in VRAM order (anext/aprev) from _tex_first to _tex_last; free ones
+// chained from _tex_free. Allocation sweeps VRAM like a clock hand: at _tex_cursor, before
+// entry _tex_hand (all index + 1, 0: none).
 static uint32_t _tex_count;
-static uint32_t _tex_vram_base, _tex_vram_end, _tex_vram_next;
-static uint32_t _tex_flushes;
+static uint16_t _tex_first, _tex_last, _tex_free, _tex_hand;
+static uint32_t _tex_vram_base, _tex_vram_end, _tex_cursor;
+static uint32_t _tex_frame;
+static uint32_t _tex_flushes; // entries dropped, in all
+static uint32_t _tex_bytes;   // VRAM the live entries take
+static uint32_t _tex_missed;  // VRAM the frame being built asked for and did not get
+// Since the last sat_render_tex_stats(): textures converted, their VRAM, cache relayouts
+static uint32_t _tex_conv_count, _tex_conv_bytes, _tex_relayouts;
 
 // Gouraud tables (8 bytes per textured quad), double-buffered: the VDP1 may still be drawing
 // the previous list while this frame's tables are written
 static uint32_t _gouraud_vram[2];
 static uint32_t _gouraud_buf;
 
-static inline uint16_t _rgb(uint32_t r5, uint32_t g5, uint32_t b5) {
-    return 0x8000 | (b5 << 10) | (g5 << 5) | r5;
+// Texel lookup tables for the 4- and 8-bit formats (sat_texconv.h)
+static struct TexconvLuts _luts SAT_LWRAM;
+
+static inline uint32_t _tex_slot(const struct SatPoly *p) {
+    const uintptr_t a = (uintptr_t) p->tex;
+    uint32_t h = (a >> 3) ^ (a >> 12);
+
+    if (p->tfmt & SAT_TEX_CROP) {
+        const uint8_t *c = p->crop;
+        h ^= (c[2] * 31) ^ (c[3] * 131) ^ (c[4] * 7) ^ (c[5] * 17) ^ (c[6] * 37) ^ (c[7] * 61) ^ (c[8] * 89)
+             ^ (c[9] * 113);
+    }
+    if (p->tfmt & SAT_TEX_TINT) {
+        h ^= p->tint * 11;
+    }
+    return h & (TEX_HASH_SIZE - 1);
 }
 
-static uint16_t _texel(const uint8_t *src, uint8_t fmt, uint32_t i) {
-    switch (fmt) {
-        case SAT_TEX_RGBA16: {
-            const uint16_t p = (src[i * 2] << 8) | src[i * 2 + 1];
-            return (p & 1) ? _rgb(p >> 11, (p >> 6) & 31, (p >> 1) & 31) : 0;
+static inline bool _tex_match(const struct tex_entry *e, const struct SatPoly *p) {
+    return e->src == p->tex && e->w == p->tw && e->h == p->th && e->fmt == p->tfmt
+           && (!(p->tfmt & SAT_TEX_CROP) || memcmp(e->crop, p->crop, sizeof(e->crop)) == 0)
+           && (!(p->tfmt & SAT_TEX_TINT) || e->tint == p->tint);
+}
+
+// Empties the cache
+static void _tex_reset(void) {
+    memset(_tex_hash, 0, sizeof(_tex_hash));
+    for (uint32_t i = 0; i < TEX_CACHE_SIZE; i++) {
+        _tex[i].anext = i + 2 <= TEX_CACHE_SIZE ? i + 2 : 0;
+    }
+    _tex_free = 1;
+    _tex_first = _tex_last = _tex_hand = 0;
+    _tex_flushes += _tex_count;
+    _tex_count = 0;
+    _tex_bytes = 0;
+    _tex_cursor = _tex_vram_base;
+}
+
+// What the frame being built uses cannot be dropped, and the allocator below steps over it,
+// so it only misses when that is nearly all of VRAM, or scattered so that no gap is left big
+// enough. Then, if the last frame missed textures that would have fit with everything it used,
+// start over: one frame converts them all again, laid out in order (a slow frame: the old ring
+// cache did this every couple of seconds, when its oldest entry was in use).
+static void _tex_frame_start(void) {
+    if (_tex_missed != 0) {
+        uint32_t used = _tex_missed;
+
+        for (uint32_t i = _tex_first; i != 0; i = _tex[i - 1].anext) {
+            if (_tex[i - 1].used == _tex_frame) {
+                used += _tex[i - 1].bytes;
+            }
         }
-        case SAT_TEX_RGBA32: {
-            const uint8_t *p = &src[i * 4];
-            return p[3] >= 0x80 ? _rgb(p[0] >> 3, p[1] >> 3, p[2] >> 3) : 0;
+        if (used <= _tex_vram_end - _tex_vram_base) {
+            _tex_reset();
+            _tex_relayouts++;
         }
-        case SAT_TEX_IA16: {
-            const uint8_t v = src[i * 2] >> 3;
-            return src[i * 2 + 1] >= 0x80 ? _rgb(v, v, v) : 0;
+        _tex_missed = 0;
+    }
+    _tex_frame++;
+}
+
+// Drops entry i (index + 1); returns the next one up in VRAM
+static uint32_t _tex_drop(uint32_t i) {
+    struct tex_entry *e = &_tex[i - 1];
+    uint16_t *link = &_tex_hash[e->slot];
+    const uint32_t next = e->anext;
+
+    while (*link != i) {
+        link = &_tex[*link - 1].next;
+    }
+    *link = e->next;
+    if (e->aprev != 0) {
+        _tex[e->aprev - 1].anext = next;
+    } else {
+        _tex_first = next;
+    }
+    if (next != 0) {
+        _tex[next - 1].aprev = e->aprev;
+    } else {
+        _tex_last = e->aprev;
+    }
+    e->anext = _tex_free;
+    _tex_free = i;
+    _tex_bytes -= e->bytes;
+    _tex_count--;
+    _tex_flushes++;
+    return next;
+}
+
+// A free entry for bytes of VRAM, placed in VRAM order (its vram set, the rest left to the
+// caller); 0 if there is none now. From the clock hand up, entries the frame being built does
+// not use are dropped and those it uses are stepped over, until a gap is big enough; at the top
+// of VRAM it goes on from the bottom, once. What it drops has gone longest without a sweep.
+static uint32_t _tex_alloc(uint32_t bytes) {
+    uint32_t start = _tex_cursor;
+    uint32_t e = _tex_hand;
+    uint32_t prev = e != 0 ? _tex[e - 1].aprev : _tex_last;
+    bool wrapped = false;
+
+    while (true) {
+        const uint32_t limit = e != 0 ? _tex[e - 1].vram : _tex_vram_end;
+
+        if (wrapped && start >= _tex_cursor) {
+            return 0; // all the way round
         }
-        case SAT_TEX_IA8: {
-            const uint8_t p = src[i];
-            const uint8_t v = (p >> 4) * 2 + 1;
-            return (p & 0x0F) >= 8 ? _rgb(v, v, v) : 0;
+        if (limit >= start + bytes && _tex_free != 0) {
+            break;
         }
-        case SAT_TEX_IA4: {
-            const uint8_t p = (i & 1) ? (src[i >> 1] & 0x0F) : (src[i >> 1] >> 4);
-            const uint8_t v = (p >> 1) * 4 + 3;
-            return (p & 1) ? _rgb(v, v, v) : 0;
+        if (e == 0) {
+            if (wrapped) {
+                return 0;
+            }
+            wrapped = true;
+            start = _tex_vram_base;
+            e = _tex_first;
+            prev = 0;
+        } else if (_tex[e - 1].used == _tex_frame) {
+            start = _tex[e - 1].vram + _tex[e - 1].bytes;
+            prev = e;
+            e = _tex[e - 1].anext;
+        } else {
+            e = _tex_drop(e);
         }
-        case SAT_TEX_I8: {
-            const uint8_t v = src[i] >> 3;
-            return _rgb(v, v, v);
+    }
+
+    const uint32_t i = _tex_free;
+    struct tex_entry *const n = &_tex[i - 1];
+
+    _tex_free = n->anext;
+    n->vram = start;
+    n->aprev = prev;
+    n->anext = e;
+    if (prev != 0) {
+        _tex[prev - 1].anext = i;
+    } else {
+        _tex_first = i;
+    }
+    if (e != 0) {
+        _tex[e - 1].aprev = i;
+    } else {
+        _tex_last = i;
+    }
+    _tex_count++;
+    _tex_cursor = start + bytes;
+    _tex_hand = e;
+    return i;
+}
+
+// Converts p's texture into VDP1 VRAM at vram. A row at a time into work RAM (tinted there:
+// VDP1 VRAM is slow to read back), then 32 bits at a time to VRAM, where each row starts
+// 16-byte aligned (widths are multiples of 8 texels, entries 32-byte aligned).
+static void _tex_convert(uint32_t vram, const struct SatPoly *p) {
+    union {
+        uint32_t w[256];
+        uint16_t h[512]; // the VDP1 takes up to 504 texels a row
+    } buf;
+    volatile uint32_t *dst = (volatile uint32_t *) VDP1_VRAM(vram);
+    const uint32_t words = p->tw >> 1;
+    struct TexconvCrop crop;
+
+    if (p->tfmt & SAT_TEX_CROP) {
+        texconv_crop_init(&crop, p->crop);
+    }
+    for (uint32_t y = 0; y < p->th; y++, dst += words) {
+        if (!texconv_poly_row(buf.h, &_luts, p, &crop, y)) {
+            return;
         }
-        case SAT_TEX_I4: {
-            const uint8_t p = (i & 1) ? (src[i >> 1] & 0x0F) : (src[i >> 1] >> 4);
-            return _rgb(p * 2 + 1, p * 2 + 1, p * 2 + 1);
+        for (uint32_t k = 0; k < words; k++) {
+            dst[k] = buf.w[k];
         }
-        default:
-            return 0;
     }
 }
 
 // Returns the VRAM offset of the converted texture, or 0 if it can't be used.
 static uint32_t _tex_get(const struct SatPoly *p) {
     // The VDP1 needs widths in multiples of 8 and heights up to 255
-    if ((p->tw & 7) != 0 || p->tw == 0 || p->th == 0 || p->th > 255) {
+    if ((p->tw & 7) != 0 || p->tw == 0 || p->tw > 504 || p->th == 0 || p->th > 255) {
         return 0;
     }
-    for (uint32_t i = 0; i < _tex_count; i++) {
-        const struct tex_entry *e = &_tex[i];
-        if (e->src == p->tex && e->w == p->tw && e->h == p->th && e->fmt == p->tfmt) {
+    const uint32_t slot = _tex_slot(p);
+    for (uint32_t i = _tex_hash[slot]; i != 0; i = _tex[i - 1].next) {
+        struct tex_entry *e = &_tex[i - 1];
+        if (_tex_match(e, p)) {
+            e->used = _tex_frame;
             return e->vram;
         }
     }
 
-    const uint32_t bytes = (uint32_t) p->tw * p->th * 2;
-    if (_tex_count == TEX_CACHE_SIZE || _tex_vram_next + bytes > _tex_vram_end) {
-        // Out of room: start over (textures in the current list stay valid until overwritten)
-        _tex_count = 0;
-        _tex_vram_next = _tex_vram_base;
-        _tex_flushes++;
-    }
+    const uint32_t bytes = ((uint32_t) p->tw * p->th * 2 + 31) & ~31u;
+    const uint32_t index = _tex_alloc(bytes);
+    if (index == 0) {
+        // Counted once per texture (many polygons share one), see _tex_frame_start()
+        static const void *missed[32];
+        static uint32_t missed_frame, missed_count;
 
-    struct tex_entry *e = &_tex[_tex_count++];
+        if (missed_frame != _tex_frame) {
+            missed_frame = _tex_frame;
+            missed_count = 0;
+        }
+        for (uint32_t k = 0; k < missed_count; k++) {
+            if (missed[k] == p->tex) {
+                return 0;
+            }
+        }
+        if (missed_count < 32) {
+            missed[missed_count++] = p->tex;
+        }
+        _tex_missed += bytes;
+        return 0;
+    }
+    struct tex_entry *e = &_tex[index - 1];
+    const uint32_t vram = e->vram;
     e->src = p->tex;
+    e->bytes = bytes;
+    _tex_bytes += bytes;
+    e->used = _tex_frame;
     e->w = p->tw;
     e->h = p->th;
     e->fmt = p->tfmt;
-    e->vram = _tex_vram_next;
-    _tex_vram_next += (bytes + 31) & ~31u;
+    memcpy(e->crop, p->crop, sizeof(e->crop));
+    e->tint = p->tint;
+    e->slot = slot;
+    e->next = _tex_hash[slot];
+    _tex_hash[slot] = index;
+    _tex_conv_count++;
+    _tex_conv_bytes += bytes;
+    _tex_convert(vram, p);
+    return vram;
+}
 
-    volatile uint16_t *dst = (volatile uint16_t *) VDP1_VRAM(e->vram);
-    const uint32_t n = (uint32_t) p->tw * p->th;
-    for (uint32_t i = 0; i < n; i++) {
-        dst[i] = _texel(p->tex, p->tfmt, i);
+// ---- Overlay textures ----
+// The overlay (the HUD, text) has VRAM of its own: drawn last, it would find the scene took it
+// all, and a blank HUD icon shows more than a missing tree. A few dozen small textures (glyphs
+// are 16x8), kept until the space runs out, then all dropped at the start of a frame.
+#define OVL_VRAM_SIZE (40 * 1024)
+#define OVL_CACHE_SIZE 128
+
+static struct tex_entry _ovl[OVL_CACHE_SIZE] SAT_LWRAM; // HWRAM is full
+static uint32_t _ovl_count, _ovl_base, _ovl_next;
+
+static void _ovl_frame_start(void) {
+    if (_ovl_count > OVL_CACHE_SIZE * 3 / 4 || _ovl_next > _ovl_base + OVL_VRAM_SIZE * 3 / 4) {
+        _ovl_count = 0;
+        _ovl_next = _ovl_base;
     }
+}
+
+static uint32_t _ovl_get(const struct SatPoly *p) {
+    if ((p->tw & 7) != 0 || p->tw == 0 || p->tw > 504 || p->th == 0 || p->th > 255) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < _ovl_count; i++) {
+        if (_tex_match(&_ovl[i], p)) {
+            return _ovl[i].vram;
+        }
+    }
+
+    const uint32_t bytes = ((uint32_t) p->tw * p->th * 2 + 31) & ~31u;
+    if (_ovl_count == OVL_CACHE_SIZE || _ovl_next + bytes > _ovl_base + OVL_VRAM_SIZE) {
+        return 0;
+    }
+    struct tex_entry *e = &_ovl[_ovl_count++];
+    e->src = p->tex;
+    e->vram = _ovl_next;
+    e->w = p->tw;
+    e->h = p->th;
+    e->fmt = p->tfmt;
+    memcpy(e->crop, p->crop, sizeof(e->crop));
+    e->tint = p->tint;
+    _ovl_next += bytes;
+    _tex_convert(e->vram, p);
     return e->vram;
 }
 
 // Distorted sprite over (v0, v1, v2, v2): the whole texture stretched onto the triangle.
 // RGB 32768-color mode, end codes off, texel value 0 transparent.
 static void _textured(vdp1_cmdt_t *cmd, uint32_t vram, uint16_t w, uint16_t h, const int16_vec2_t *quad,
-                      uint32_t gouraud) {
+                      uint32_t gouraud, uint32_t xlu) {
     vdp1_cmdt_distorted_sprite_set(cmd);
     vdp1_cmdt_draw_mode_set(cmd, (vdp1_cmdt_draw_mode_t) {
         .color_mode = VDP1_CMDT_CM_RGB_32768,
         .end_code_disable = 1,
-        .cc_mode = gouraud ? VDP1_CMDT_CC_GOURAUD : VDP1_CMDT_CC_REPLACE,
+        .mesh_enable = xlu != 0,
+        .cc_mode = _cc(gouraud),
     });
     if (gouraud) {
         vdp1_cmdt_gouraud_base_set(cmd, gouraud);
@@ -182,8 +442,9 @@ void sat_render_init(void) {
     vdp1_env_t env;
 
     vdp1_env_default_init(&env);
-    env.erase_color = RGB1555(1, 2, 3, 8);
+    env.erase_color = BACKGROUND;
     vdp1_env_set(&env);
+    vdp1_sync_mode_set(VDP1_SYNC_MODE_CHANGE_ONLY); // CMD_CLEAR erases
     // Variable interval: the frame buffer changes only after a new list is drawn, so the last
     // image stays on screen across the several vblanks a game frame takes.
     vdp1_sync_interval_set(-1);
@@ -194,7 +455,12 @@ void sat_render_init(void) {
     _tex_vram_end = _tex_vram_base + parts.texture_size - 2 * MAX_POLYS * 8;
     _gouraud_vram[0] = _tex_vram_end;
     _gouraud_vram[1] = _tex_vram_end + MAX_POLYS * 8;
-    _tex_vram_next = _tex_vram_base;
+    _tex_vram_end -= OVL_VRAM_SIZE;
+    _ovl_base = _ovl_next = _tex_vram_end;
+    // .lwram is not cleared at boot
+    _tex_reset();
+    _tex_flushes = 0;
+    texconv_luts_init(&_luts);
     vdp2_sprite_priority_set(0, 5);
 
     vdp1_cmdt_system_clip_coord_set(&_list->cmdts[CMD_SYSTEM_CLIP]);
@@ -203,6 +469,11 @@ void sat_render_init(void) {
     vdp1_cmdt_local_coord_set(&_list->cmdts[CMD_LOCAL_COORD]);
     vdp1_cmdt_vtx_local_coord_set(&_list->cmdts[CMD_LOCAL_COORD],
                                   (int16_vec2_t) INT16_VEC2_INITIALIZER(SCREEN_W / 2, SCREEN_H / 2));
+    static const int16_vec2_t screen[4] = {
+        INT16_VEC2_INITIALIZER(-SCREEN_W / 2, -SCREEN_H / 2), INT16_VEC2_INITIALIZER(SCREEN_W / 2 - 1, -SCREEN_H / 2),
+        INT16_VEC2_INITIALIZER(SCREEN_W / 2 - 1, SCREEN_H / 2 - 1), INT16_VEC2_INITIALIZER(-SCREEN_W / 2, SCREEN_H / 2 - 1),
+    };
+    _polygon(&_list->cmdts[CMD_CLEAR], BACKGROUND, screen, 0, 0);
 }
 
 // Camera basis in Q14: right, up, forward.
@@ -315,7 +586,7 @@ void sat_render_scene(const struct SatScene *s) {
         for (uint16_t i = _bucket_head[k]; i != NONE; i = _next[i]) {
             const int16_vec2_t quad[4] = { _proj[i][0], _proj[i][1], _proj[i][2], _proj[i][2] };
 
-            _polygon(cmd, _color(&s->tris[i]), quad);
+            _polygon(cmd, _color(&s->tris[i]), quad, 0, 0);
             cmd++;
         }
     }
@@ -329,7 +600,7 @@ void sat_render_scene(const struct SatScene *s) {
             INT16_VEC2_INITIALIZER(-150, 114), INT16_VEC2_INITIALIZER(w, 114),
             INT16_VEC2_INITIALIZER(w, 117), INT16_VEC2_INITIALIZER(-150, 117),
         };
-        _polygon(cmd, RGB1555(1, 31, 31, 31), quad);
+        _polygon(cmd, RGB1555(1, 31, 31, 31), quad, 0, 0);
         cmd++;
     }
 
@@ -341,7 +612,7 @@ void sat_render_scene(const struct SatScene *s) {
             INT16_VEC2_INITIALIZER(m.x - 4, m.y - 8), INT16_VEC2_INITIALIZER(m.x + 4, m.y - 8),
             INT16_VEC2_INITIALIZER(m.x + 4, m.y + 8), INT16_VEC2_INITIALIZER(m.x - 4, m.y + 8),
         };
-        _polygon(cmd, RGB1555(1, 31, 2, 2), quad);
+        _polygon(cmd, RGB1555(1, 31, 2, 2), quad, 0, 0);
         cmd++;
     }
 
@@ -374,46 +645,57 @@ void sat_render_scene(const struct SatScene *s) {
 }
 
 
-// Step 2: draw the projected display-list triangles, far to near.
+// Step 2: build the VDP1 list for the projected display-list triangles, far to near.
+// sat_render_submit() sends the result.
 void sat_render_polys(const struct SatPolyList *list) {
     const int count = list->count < MAX_POLYS ? list->count : MAX_POLYS;
 
+    // Each bucket keeps list order (chained from the last polygon back): at equal depth, what
+    // the game draws later goes on top, as the N64 z-buffer has it for a window or a decal on a
+    // wall (the castle's stained glass sank into its wall the other way round).
+    // SAT_DEPTH_BACKGROUND and SAT_DEPTH_OVERLAY (orthographic: the sky; text, menus, the HUD)
+    // are the two extra buckets.
+    _tex_frame_start();
     memset(_bucket_head, 0xFF, sizeof(_bucket_head));
-    for (int i = 0; i < count; i++) {
-        uint32_t bucket = list->polys[i].depth >> BUCKET_SHIFT;
+    for (int i = count - 1; i >= 0; i--) {
+        const uint32_t depth = list->polys[i].depth;
+        const uint32_t bucket = depth == SAT_DEPTH_OVERLAY      ? BUCKET_OVERLAY
+                                : depth == SAT_DEPTH_BACKGROUND ? BUCKET_BACKGROUND
+                                                                : _depth_bucket(depth);
 
-        if (bucket >= BUCKET_COUNT) {
-            bucket = BUCKET_COUNT - 1;
-        }
         _next[i] = _bucket_head[bucket];
         _bucket_head[bucket] = i;
     }
 
+    _ovl_frame_start();
+
     vdp1_cmdt_t *cmd = &_list->cmdts[CMD_FIRST_POLY];
     uint32_t gouraud_next = _gouraud_vram[_gouraud_buf];
-    for (int k = BUCKET_COUNT - 1; k >= 0; k--) {
+    for (int s = 0; s < BUCKET_COUNT + 2; s++) {
+        // The background, the buckets far to near, the overlay
+        const int k = s == 0 ? BUCKET_BACKGROUND : (s == BUCKET_COUNT + 1 ? BUCKET_OVERLAY : BUCKET_COUNT - s);
+
         for (uint16_t i = _bucket_head[k]; i != NONE; i = _next[i]) {
             const struct SatPoly *p = &list->polys[i];
-            const int16_vec2_t quad[4] = {
-                INT16_VEC2_INITIALIZER(p->x[0], p->y[0]), INT16_VEC2_INITIALIZER(p->x[1], p->y[1]),
-                INT16_VEC2_INITIALIZER(p->x[2], p->y[2]), INT16_VEC2_INITIALIZER(p->x[3], p->y[3]),
-            };
-            const uint32_t vram = (p->tex != NULL && p->tfmt != SAT_TEX_NONE) ? _tex_get(p) : 0;
+            const int16_vec2_t *const quad = (const int16_vec2_t *) p->xy;
+            const uint32_t vram = (p->tex != NULL && (p->tfmt & SAT_TEX_FMT) != SAT_TEX_NONE) ? (k == BUCKET_OVERLAY ? _ovl_get(p) : _tex_get(p)) : 0;
+            const uint32_t xlu = p->tfmt & SAT_TEX_XLU;
+            // Per-corner offsets, on the texels or on the polygon color alike
+            uint32_t gouraud = 0;
+            if (p->shade[0] != SAT_SHADE_NEUTRAL || p->shade[1] != SAT_SHADE_NEUTRAL
+                || p->shade[2] != SAT_SHADE_NEUTRAL || p->shade[3] != SAT_SHADE_NEUTRAL) {
+                volatile uint16_t *table = (volatile uint16_t *) VDP1_VRAM(gouraud_next);
+                table[0] = p->shade[0];
+                table[1] = p->shade[1];
+                table[2] = p->shade[2];
+                table[3] = p->shade[3];
+                gouraud = gouraud_next;
+                gouraud_next += 8;
+            }
             if (vram != 0) {
-                uint32_t gouraud = 0;
-                if (p->shade[0] != SAT_SHADE_NEUTRAL || p->shade[1] != SAT_SHADE_NEUTRAL
-                    || p->shade[2] != SAT_SHADE_NEUTRAL || p->shade[3] != SAT_SHADE_NEUTRAL) {
-                    volatile uint16_t *table = (volatile uint16_t *) VDP1_VRAM(gouraud_next);
-                    table[0] = p->shade[0];
-                    table[1] = p->shade[1];
-                    table[2] = p->shade[2];
-                    table[3] = p->shade[3];
-                    gouraud = gouraud_next;
-                    gouraud_next += 8;
-                }
-                _textured(cmd, vram, p->tw, p->th, quad, gouraud);
+                _textured(cmd, vram, p->tw, p->th, quad, gouraud, xlu);
             } else {
-                _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad);
+                _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad, gouraud, xlu);
             }
             cmd++;
         }
@@ -424,13 +706,33 @@ void sat_render_polys(const struct SatPolyList *list) {
     sat_render_stats[3] = cmd - &_list->cmdts[CMD_FIRST_POLY];
 
     vdp1_cmdt_end_set(cmd);
-    _list->count = (cmd - _list->cmdts) + 1;
+    _cmd_count = (cmd - _list->cmdts) + 1;
+}
 
+// Sends the list sat_render_polys() built to the VDP1
+void sat_render_tex_stats(unsigned int *entries, unsigned int *kb, unsigned int *flushes, unsigned int *converted,
+                          unsigned int *converted_kb, unsigned int *relayouts) {
+    *entries = _tex_count;
+    *kb = _tex_bytes >> 10;
+    *flushes = _tex_flushes;
+    *converted = _tex_conv_count;
+    *converted_kb = _tex_conv_bytes >> 10;
+    *relayouts = _tex_relayouts;
+    _tex_conv_count = _tex_conv_bytes = _tex_relayouts = 0;
+}
+
+void sat_render_submit(void) {
+    const uint32_t count = _cmd_count;
+
+    if (count == 0) {
+        return;
+    }
     if (vdp1_sync_busy()) {
+        // Still drawing the previous list: drop this one
         sat_render_stats[3] = -1;
         return;
     }
-    vdp1_sync_cmdt_list_put(_list, 0);
+    vdp1_sync_cmdt_put(_cmdts, count, 0);
     vdp1_sync_render();
     vdp1_sync();
     _gouraud_buf ^= 1;

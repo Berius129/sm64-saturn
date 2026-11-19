@@ -8,6 +8,7 @@
 #include "game/level_update.h"
 #include "game/game_init.h"
 #include "game/camera.h"
+#include "game/object_list_processor.h"
 #include "sat_bridge.h"
 
 extern s16 gDialogID; // src/game/ingame_menu.c, not in any header
@@ -142,26 +143,26 @@ void osSetTime(OSTime time) {
     sTime = time;
 }
 
+extern const unsigned int sat_debug_warp_frame;
+static u32 sFrames;
+
 // Video: one call per frame, used as the per-frame hook.
 void osViSwapBuffer(UNUSED void *vaddr) {
     struct MarioState *m = &gMarioStates[0];
-    struct SatPolyList polys;
 
     sTime += osClockRate / 30 * 3 / 4; // CPU count ticks at 3/4 of the clock rate
-    {
-        static int sCalls;
-        if (sCalls < 2) sat_mark("dl ini");
-        sat_crumb = "export_polys";
-        sm64_export_polys(&polys);
-        if (sCalls < 2) sat_mark("dl fin");
-        sat_crumb = "render_polys";
-        sat_render_polys(&polys);
-        if (sCalls < 2) sat_mark("vdp1 ok");
-        sCalls++;
-    }
+    sat_crumb = "present";
+    sat_present(gGfxPool->buffer);
     sat_crumb = "end_frame";
     sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action, m->actionArg,
                   gCamera != NULL ? gCamera->cutscene : -1, gDialogID);
+    // Debug warp (sat_main.c): Mario's own behavior params name the castle grounds' warp node 0,
+    // the front door into the castle
+    if (sat_debug_warp_frame != 0 && ++sFrames == sat_debug_warp_frame && gCurrLevelNum == LEVEL_CASTLE_GROUNDS
+        && gMarioObject != NULL) {
+        m->usedObj = gMarioObject;
+        level_trigger_warp(m, WARP_OP_WARP_DOOR);
+    }
 }
 
 void osViSetMode(UNUSED OSViMode *mode) {

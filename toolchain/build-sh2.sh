@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SRC="$ROOT/src"; BLD="$ROOT/build"; PREFIX="$ROOT/sh2"
 TARGET=sh-elf
-JOBS=$(sysctl -n hw.ncpu)
+JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 export PATH="$PREFIX/bin:$PATH"
 # No makeinfo on stock macOS; skip building the docs
 MK=(make -j"$JOBS" MAKEINFO=true)

@@ -7,7 +7,10 @@ CC="$ROOT/toolchain/sh2/bin/sh-elf-gcc"
 OUT="$ROOT/saturn/obj"
 cd "$ROOT/sm64"
 
+# -fsingle-precision-constant: a literal like 0.5 is a float, not a double that drags the whole
+# expression into double precision; soft-float doubles took a tenth of the master SH-2 in play
 CFLAGS=(-c -Os -m2 -fsigned-char -fno-strict-aliasing -std=gnu90 -nostdinc -fno-builtin -w -ffunction-sections -fdata-sections
+  -fsingle-precision-constant
   -DTARGET_N64 -D_LANGUAGE_C -DVERSION_US=1 -DF3D_OLD=1 -DNON_MATCHING=1 -DAVOID_UB=1 -D_FINALROM=1
   -DNO_SEGMENTED_MEMORY
   -I../saturn/src -Iinclude -Ibuild/us -Ibuild/us/include -Isrc -I. -Iinclude/libc)
@@ -16,14 +19,16 @@ CFLAGS=(-c -Os -m2 -fsigned-char -fno-strict-aliasing -std=gnu90 -nostdinc -fno-
 LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' ! -name profiler.c | sort)
 # libultra pieces that are plain C
 ULTRA="lib/src/guMtxF2L.c lib/src/guNormalize.c lib/src/guOrthoF.c lib/src/guPerspectiveF.c
-  lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c lib/src/math/sinf.c lib/src/math/cosf.c"
+  lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c"
+# sinf and cosf: saturn/src/sm64_trig.c
 # Saturn layer files built against the decomp headers
 SATURN=$(ls ../saturn/src/sm64_*.c)
 DATA="data/behavior_data.c levels/scripts.c
   levels/castle_grounds/leveldata.c levels/castle_grounds/script.c levels/castle_grounds/geo.c
+  levels/castle_inside/leveldata.c levels/castle_inside/script.c levels/castle_inside/geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
   actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c
-  bin/segment2.c bin/outside.c build/us/bin/water_skybox.c
+  bin/segment2.c bin/outside.c bin/inside.c build/us/bin/water_skybox.c
   build/us/assets/mario_anim_data.c build/us/assets/demo_data.c"
 
 mkdir -p "$OUT"
@@ -34,7 +39,7 @@ for f in $LOGIC $ULTRA $SATURN $DATA; do
     [ "$o" -nt "$f" ] && continue
     extra=()
     # Hot Saturn-side code: optimize for speed (the rest stays -Os to fit in HWRAM)
-    case "$f" in */sm64_gfx.c|*/sm64_softfloat.c) extra=(-O2);; esac
+    case "$f" in */sm64_gfx.c|*/sm64_softfloat.c|*/sm64_mtx.c) extra=(-O2);; esac
     "$CC" "${CFLAGS[@]}" ${extra[@]+"${extra[@]}"} "$f" -o "$o" 2>> "$OUT/errors.log" \
         || { echo "FAIL $f"; rm -f "$o"; fail=$((fail+1)); }
 done

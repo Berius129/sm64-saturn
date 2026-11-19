@@ -6,6 +6,7 @@
 #include "engine/surface_collision.h"
 #include "engine/graph_node.h"
 #include "game/camera.h"
+#include "game/memory.h"
 #include "sat_bridge.h"
 
 #define REPORT_FRAMES 30
@@ -24,22 +25,32 @@ enum {
     P_MTX_MUL,
     P_MTX_F2L,
     P_MTX_RZXY,
-    P_EXPORT,    // our display list interpreter (sm64_gfx.c)
+    P_WAIT,      // master idle until the slave finishes the previous frame
+    P_TILE,      // tiles of the triangles the slave handed over
     P_VDP1,      // sort + texture cache + VDP1 command list (sat_render.c)
+    P_SUBMIT,    // VDP1 list transfer
+    P_EXPORT,    // slave: our display list interpreter (sm64_gfx.c)
     P_GFX_VTX,   // inside export dl (calls column = commands / vertices / tris / tiles)
     P_GFX_TRI,
     P_GFX_MTX,
     P_GFX_TILES,
+    P_POOL,      // calls column = free KB in the main pool
+    P_TEX,       // calls column = texture cache entries, ms column = VRAM KB (as tenths)
+    P_TEX_FLUSH, // calls column = texture cache entries dropped, in all
+    P_TEX_CONV,  // calls column = textures converted per frame, ms column = their KB (as tenths)
+    P_TEX_RELAYOUT, // calls column = cache relayouts in the report window
+    P_FRAME,     // wall time per frame, from the vblank count
     P_COUNT
 };
 
 static const char *const sNames[P_COUNT] = {
     "logica", "render N64", " objetos", "  mario", " camara", " find_floor", " find_walls",
     " find_ceil", " col. objetos", " geo_process", "  mtxf_mul", "  guMtxF2L", "  mtxf_rot_zxy",
-    "export dl", "vdp1", " vtx", " tri", " mtx", " tiles",
+    "espera esclavo", "teselado", "lista vdp1", "envio vdp1", "export dl (2)", " vtx", " tri", " mtx", " tiles",
+    "pool libre KB", "texturas / KB", " descartadas", " convert. / KB", " rehechas", "frame total",
 };
 
-extern u32 gSatGfxTicks[3];
+extern u32 gSatGfxTicks[4];
 extern u32 gSatGfxCount[4];
 
 static u32 sTicks[P_COUNT];
@@ -67,26 +78,58 @@ void profiler_log_thread5_time(enum ProfilerGameEvent eventID) {
             break;
         case BEFORE_DISPLAY_LISTS:
             sTicks[P_RENDER] += (u16) (sat_ticks() - sRenderStart);
-            if (++sFrames == REPORT_FRAMES) {
-                sTicks[P_GFX_VTX] = gSatGfxTicks[0];
-                sTicks[P_GFX_TRI] = gSatGfxTicks[1];
-                sTicks[P_GFX_MTX] = gSatGfxTicks[2];
-                sTicks[P_GFX_TILES] = 0;
-                sCalls[P_GFX_VTX] = gSatGfxCount[1];
-                sCalls[P_GFX_TRI] = gSatGfxCount[2];
-                sCalls[P_GFX_MTX] = gSatGfxCount[0];
-                sCalls[P_GFX_TILES] = gSatGfxCount[3];
-                bzero(gSatGfxTicks, sizeof(gSatGfxTicks));
-                bzero(gSatGfxCount, sizeof(gSatGfxCount));
-                sat_show_profile(sNames, sTicks, sCalls, P_COUNT, REPORT_FRAMES);
-                bzero(sTicks, sizeof(sTicks));
-                bzero(sCalls, sizeof(sCalls));
-                sFrames = 0;
-            }
             break;
         default:
             break;
     }
+}
+
+// The slave SH-2 is idle here, so its counters are complete. They are read through
+// SAT_UNCACHED (the master's cache never saw the slave's writes) and cleared before the slave
+// starts again.
+void sm64_profile_frame(void) {
+    const u32 *gfxTicks = SAT_UNCACHED(&gSatGfxTicks[0]);
+    const u32 *gfxCount = SAT_UNCACHED(&gSatGfxCount[0]);
+    unsigned int ticks[SAT_TICKS_COUNT];
+
+    if (++sFrames < REPORT_FRAMES) {
+        return;
+    }
+    sat_frame_ticks(ticks);
+    sTicks[P_WAIT] = ticks[SAT_TICKS_WAIT];
+    sTicks[P_SUBMIT] = ticks[SAT_TICKS_SUBMIT];
+    sTicks[P_EXPORT] = ticks[SAT_TICKS_EXPORT];
+    sTicks[P_VDP1] = ticks[SAT_TICKS_VDP1];
+    sTicks[P_TILE] = ticks[SAT_TICKS_TILE];
+    sCalls[P_TILE] = gSatTileShare * REPORT_FRAMES; // calls column: the share, out of 256
+    sTicks[P_FRAME] = ticks[SAT_TICKS_FRAME];
+    sTicks[P_GFX_VTX] = gfxTicks[0];
+    sTicks[P_GFX_TRI] = gfxTicks[1];
+    sTicks[P_GFX_MTX] = gfxTicks[2];
+    sCalls[P_GFX_VTX] = gfxCount[1];
+    sCalls[P_GFX_TRI] = gfxCount[2];
+    sCalls[P_GFX_MTX] = gfxCount[0];
+    sCalls[P_GFX_TILES] = gfxCount[3];
+    sCalls[P_POOL] = (main_pool_available() >> 10) * REPORT_FRAMES;
+    {
+        unsigned int entries, kb, flushes, converted, converted_kb, relayouts;
+
+        sat_render_tex_stats(&entries, &kb, &flushes, &converted, &converted_kb, &relayouts);
+        sCalls[P_TEX] = entries * REPORT_FRAMES;
+        // Shown as ms: ticks of 4768 ns, so kb ticks read as kb / 10 "ms" after the frame average
+        sTicks[P_TEX] = kb * REPORT_FRAMES * 21;
+        sCalls[P_TEX_FLUSH] = flushes * REPORT_FRAMES;
+        // Over the whole window: per frame once averaged
+        sCalls[P_TEX_CONV] = converted;
+        sTicks[P_TEX_CONV] = converted_kb * 21;
+        sCalls[P_TEX_RELAYOUT] = relayouts * REPORT_FRAMES;
+    }
+    bzero(gSatGfxTicks, sizeof(gSatGfxTicks));
+    bzero(gSatGfxCount, sizeof(gSatGfxCount));
+    sat_show_profile(sNames, sTicks, sCalls, P_COUNT, REPORT_FRAMES);
+    bzero(sTicks, sizeof(sTicks));
+    bzero(sCalls, sizeof(sCalls));
+    sFrames = 0;
 }
 
 void profiler_log_thread4_time(void) {
@@ -149,14 +192,15 @@ void __wrap_geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clear
 
 #include "engine/math_util.h"
 
-void __real_mtxf_mul(Mat4 dest, Mat4 a, Mat4 b);
+// These two also swap in the integer versions from sm64_mtx.c
+void sm64_mtxf_mul(Mat4 dest, Mat4 a, Mat4 b);
 void __wrap_mtxf_mul(Mat4 dest, Mat4 a, Mat4 b) {
-    MEASURE(P_MTX_MUL, __real_mtxf_mul(dest, a, b));
+    MEASURE(P_MTX_MUL, sm64_mtxf_mul(dest, a, b));
 }
 
-void __real_guMtxF2L(float mf[4][4], Mtx *m);
+void sm64_guMtxF2L(float mf[4][4], Mtx *m);
 void __wrap_guMtxF2L(float mf[4][4], Mtx *m) {
-    MEASURE(P_MTX_F2L, __real_guMtxF2L(mf, m));
+    MEASURE(P_MTX_F2L, sm64_guMtxF2L(mf, m));
 }
 
 void __real_mtxf_rotate_zxy_and_translate(Mat4 dest, Vec3f translate, Vec3s rotate);
@@ -164,12 +208,4 @@ void __wrap_mtxf_rotate_zxy_and_translate(Mat4 dest, Vec3f translate, Vec3s rota
     MEASURE(P_MTX_RZXY, __real_mtxf_rotate_zxy_and_translate(dest, translate, rotate));
 }
 
-void __real_sm64_export_polys(struct SatPolyList *out);
-void __wrap_sm64_export_polys(struct SatPolyList *out) {
-    MEASURE(P_EXPORT, __real_sm64_export_polys(out));
-}
 
-void __real_sat_render_polys(const struct SatPolyList *list);
-void __wrap_sat_render_polys(const struct SatPolyList *list) {
-    MEASURE(P_VDP1, __real_sat_render_polys(list));
-}

@@ -64,7 +64,6 @@ bits_seg7_collision_0701B59C
 bits_seg7_collision_0701B734
 bits_skybox_ptrlist
 blargg_geo
-bob_painting
 bob_seg7_collision_bridge
 bob_seg7_collision_chain_chomp_gate
 bob_seg7_collision_gate
@@ -107,7 +106,6 @@ capswitch_collision_050033D0
 capswitch_collision_05003448
 castle_courtyard_movtex_star_statue_water
 ccm_movtex_penguin_puddle_water
-ccm_painting
 ccm_seg7_collision_070163F8
 ccm_seg7_trajectory_0701669C
 ccm_seg7_trajectory_penguin_race
@@ -134,11 +132,9 @@ cyan_fish_seg6_anims_0600E264
 dBowserFlamesOrientationValues
 ddd_movtex_area1_water
 ddd_movtex_area2_water
-ddd_painting
 ddd_seg7_collision_bowser_sub_door
 ddd_seg7_collision_submarine
 dl_cake_end_screen
-dl_castle_lobby_wing_cap_light
 dl_flying_carpet_begin
 dl_flying_carpet_end
 dl_flying_carpet_model_half
@@ -175,7 +171,6 @@ heave_ho_geo
 heave_ho_seg5_anims_0501534C
 hmc_movtex_dorrie_pool_water
 hmc_movtex_toxic_maze_mist
-hmc_painting
 hmc_seg7_collision_0702B65C
 hmc_seg7_collision_controllable_platform
 hmc_seg7_collision_controllable_platform_sub
@@ -183,19 +178,10 @@ hmc_seg7_collision_elevator
 hmc_seg7_trajectory_0702B86C
 hoot_geo
 hoot_seg5_anims_05005768
-inside_castle_movtex_green_room_water
-inside_castle_movtex_moat_water
-inside_castle_seg7_collision_ddd_warp
-inside_castle_seg7_collision_ddd_warp_2
-inside_castle_seg7_collision_floor_trap
-inside_castle_seg7_collision_star_door
-inside_castle_seg7_collision_water_level_pillar
-inside_castle_seg7_trajectory_mips
 invisible_bowser_accessory_geo
 jrb_movtex_initial_mist
 jrb_movtex_sunken_ship_water
 jrb_movtex_water
-jrb_painting
 jrb_seg7_collision_floating_box
 jrb_seg7_collision_floating_platform
 jrb_seg7_collision_in_sunken_ship
@@ -225,7 +211,6 @@ level_bowser_1_entry
 level_bowser_2_entry
 level_bowser_3_entry
 level_castle_courtyard_entry
-level_castle_inside_entry
 level_ccm_entry
 level_cotmc_entry
 level_ddd_entry
@@ -255,7 +240,6 @@ lll_dl_lavafall_volcano
 lll_movtex_tris_lava_floor
 lll_movtex_tris_lavafall_volcano
 lll_movtex_volcano_floor_lava
-lll_painting
 lll_seg7_collision_0701D21C
 lll_seg7_collision_drawbridge
 lll_seg7_collision_falling_wall
@@ -345,7 +329,6 @@ set_sound_moving_speed
 skeeter_geo
 skeeter_seg6_anims_06007DE0
 sl_movtex_water
-sl_painting
 sl_seg7_collision_pound_explodes
 sl_seg7_collision_sliding_snow_mound
 small_key_geo
@@ -388,7 +371,6 @@ ssl_movtex_tris_pyramid_sand_pathway_front
 ssl_movtex_tris_pyramid_sand_pathway_side
 ssl_movtex_tris_quicksand_pit
 ssl_movtex_tris_sides_quicksand
-ssl_painting
 ssl_pyramid_sand
 ssl_quicksand
 ssl_seg7_collision_0702808C
@@ -410,12 +392,10 @@ sushi_geo
 sushi_seg5_anims_0500AE54
 swoop_geo
 swoop_seg6_anims_060070D0
-thi_huge_painting
 thi_movtex_area1_water
 thi_movtex_area2_water
 thi_seg7_collision_top_trap
 thi_seg7_trajectory_koopa
-thi_tiny_painting
 thwomp_geo
 thwomp_seg5_collision_0500B7D0
 thwomp_seg5_collision_0500B92C
@@ -431,7 +411,6 @@ ttc_dl_surface_treadmill_begin
 ttc_dl_surface_treadmill_end
 ttc_movtex_tris_big_surface_treadmill
 ttc_movtex_tris_small_surface_treadmill
-ttc_painting
 ttc_seg7_collision_07014F70
 ttc_seg7_collision_07015008
 ttc_seg7_collision_070152B4
@@ -455,7 +434,6 @@ ttm_movtex_tris_begin_waterfall
 ttm_movtex_tris_end_puddle_waterfall
 ttm_movtex_tris_end_waterfall
 ttm_movtex_tris_puddle_waterfall
-ttm_painting
 ttm_seg7_collision_pitoune_2
 ttm_seg7_collision_podium_warp
 ttm_seg7_collision_ukiki_cage
@@ -474,7 +452,6 @@ water_ring_geo
 water_ring_seg6_anims_06013F7C
 wdw_movtex_area1_water
 wdw_movtex_area2_water
-wdw_painting
 wdw_seg7_collision_07018528
 wdw_seg7_collision_070186B4
 wdw_seg7_collision_arrow_lift
@@ -483,7 +460,6 @@ wdw_seg7_collision_rect_floating_platform
 wdw_seg7_collision_square_floating_platform
 wdw_skybox_ptrlist
 wf_movtex_water
-wf_painting
 wf_seg7_collision_breakable_wall
 wf_seg7_collision_breakable_wall_2
 wf_seg7_collision_bullet_bill_cannon
