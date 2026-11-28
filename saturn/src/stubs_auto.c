@@ -2,15 +2,8 @@
 
 int audio_init(void) { return 0; }
 int audio_set_sound_mode(void) { return 0; }
-int audio_signal_game_loop_tick(void) { return 0; }
-int beh_yellow_background_menu_init(void) { return 0; }
-int beh_yellow_background_menu_loop(void) { return 0; }
 int create_next_audio_frame_task(void) { return 0; }
-int drop_queued_background_music(void) { return 0; }
 int fade_volume_scale(void) { return 0; }
-int fadeout_background_music(void) { return 0; }
-int func_80321080(void) { return 0; }
-int func_803210D4(void) { return 0; }
 int gd_add_to_heap(void) { return 0; }
 int gd_copy_p1_contpad(void) { return 0; }
 int gd_sfx_to_play(void) { return 0; }
@@ -19,31 +12,7 @@ int gdm_gettestdl(void) { return 0; }
 int gdm_init(void) { return 0; }
 int gdm_maketestdl(void) { return 0; }
 int gdm_setup(void) { return 0; }
-int get_current_background_music(void) { return 0; }
-int play_course_clear(void) { return 0; }
-int play_dialog_sound(void) { return 0; }
-int play_music(void) { return 0; }
-int play_peachs_jingle(void) { return 0; }
-int play_power_star_jingle(void) { return 0; }
-int play_puzzle_jingle(void) { return 0; }
-int play_race_fanfare(void) { return 0; }
-int play_secondary_music(void) { return 0; }
-int play_sound(void) { return 0; }
-int play_star_fanfare(void) { return 0; }
-int play_toads_jingle(void) { return 0; }
-int seq_player_fade_out(void) { return 0; }
-int seq_player_lower_volume(void) { return 0; }
-int seq_player_unlower_volume(void) { return 0; }
-int set_audio_muted(void) { return 0; }
-int set_sound_moving_speed(void) { return 0; }
-int sound_banks_disable(void) { return 0; }
-int sound_banks_enable(void) { return 0; }
 int sound_init(void) { return 0; }
-int sound_reset(void) { return 0; }
-int stop_background_music(void) { return 0; }
-int stop_sound(void) { return 0; }
-int stop_sounds_from_source(void) { return 0; }
-int stop_sounds_in_continuous_banks(void) { return 0; }
 
 const unsigned int NAN = 0x7FC00000;
 unsigned char bbh_movtex_merry_go_round_water_entrance[64] __attribute__((aligned(8)));
@@ -56,13 +25,6 @@ unsigned char bbh_seg7_collision_mesh_elevator[64] __attribute__((aligned(8)));
 unsigned char bbh_seg7_collision_staircase_step[64] __attribute__((aligned(8)));
 unsigned char bbh_seg7_collision_tilt_floor_platform[64] __attribute__((aligned(8)));
 unsigned char bbh_skybox_ptrlist[64] __attribute__((aligned(8)));
-unsigned char bhv_act_selector_init[64] __attribute__((aligned(8)));
-unsigned char bhv_act_selector_loop[64] __attribute__((aligned(8)));
-unsigned char bhv_act_selector_star_type_loop[64] __attribute__((aligned(8)));
-unsigned char bhv_menu_button_init[64] __attribute__((aligned(8)));
-unsigned char bhv_menu_button_loop[64] __attribute__((aligned(8)));
-unsigned char bhv_menu_button_manager_init[64] __attribute__((aligned(8)));
-unsigned char bhv_menu_button_manager_loop[64] __attribute__((aligned(8)));
 unsigned char bidw_skybox_ptrlist[64] __attribute__((aligned(8)));
 unsigned char bitdw_seg7_collision_0700F688[64] __attribute__((aligned(8)));
 unsigned char bitdw_seg7_collision_0700F70C[64] __attribute__((aligned(8)));
@@ -183,7 +145,6 @@ unsigned char flower_bubbles_textures_ptr_0B002008[64] __attribute__((aligned(8)
 unsigned char flying_carpet_static_vertex_data[64] __attribute__((aligned(8)));
 unsigned char fwoosh_geo[64] __attribute__((aligned(8)));
 unsigned int gAudioRandom;
-float gGlobalSoundSource[3];
 unsigned char haunted_cage_geo[64] __attribute__((aligned(8)));
 unsigned char haunted_chair_geo[64] __attribute__((aligned(8)));
 unsigned char heave_ho_geo[64] __attribute__((aligned(8)));
@@ -239,8 +200,6 @@ unsigned char mad_piano_geo[64] __attribute__((aligned(8)));
 unsigned char mad_piano_seg5_anims_05009B14[64] __attribute__((aligned(8)));
 unsigned char manta_seg5_anims_05008EB4[64] __attribute__((aligned(8)));
 unsigned char manta_seg5_geo_05008D14[64] __attribute__((aligned(8)));
-unsigned char menu_font_lut[64] __attribute__((aligned(8)));
-unsigned char menu_hud_lut[64] __attribute__((aligned(8)));
 unsigned char moneybag_geo[64] __attribute__((aligned(8)));
 unsigned char moneybag_seg6_anims_06005E5C[64] __attribute__((aligned(8)));
 unsigned char monty_mole_geo[64] __attribute__((aligned(8)));

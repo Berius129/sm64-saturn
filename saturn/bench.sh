@@ -66,7 +66,7 @@ mkdir -p "$SAV"
 STAMP="$(mktemp)"
 # A bench Mednafen left over from an interrupted run would lock the base directory
 pkill -f 'mednafen -sound 0 -nothrottle' 2>/dev/null && sleep 1 || true
-mednafen -sound 0 -nothrottle 1 -ss.cart extram4 sm64sat.cue > "$ROOT/emu/last-run.log" 2>&1 &
+mednafen -sound 0 -nothrottle 1 -ss.cart extram4 disc/sm64sat.cue > "$ROOT/emu/last-run.log" 2>&1 &
 PID=$!
 trap 'kill $PID 2>/dev/null || true; rm -f "$STAMP"' EXIT
 

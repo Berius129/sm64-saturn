@@ -42,6 +42,10 @@ struct SatScene {
 // level's surface lists. gfx_native.inc carves its buffers below.
 #define SAT_SURF_CACHE_BASE 0x027C0000u
 #define SAT_SURF_CACHE_SIZE 0x00040000u
+// Sound effects kept in the cart (sat_audio.c, saturn/audio/build_sfx.py CART_STORE), just below
+// the surface cache; the native meshes (gfx_native.inc) take the free cart RAM up to here
+#define SAT_SFX_CART_MAX 0x0005A000u
+#define SAT_SFX_CART_BASE (SAT_SURF_CACHE_BASE - SAT_SFX_CART_MAX)
 #define SAT_TEX_NONE 0x1F
 // An untextured polygon's tex: NULL, or this when it is translucent (SAT_TEX_XLU in tfmt as
 // well). sat_render_polys() then needs nothing past the color from it: one cache line less to
@@ -95,6 +99,9 @@ struct SatPolyList {
     // Tiled triangles the slave left to the master (sm64_tile_deferred())
     const void *deferred;
     int deferred_count;
+    // Clear color (RGB1555 with the MSB set), from a full-screen G_FILLRECT
+    // (GEO_BACKGROUND_COLOR without a skybox); 0 when the frame has none
+    unsigned int back_color;
     // diagnostics
     int verts, near_rejects, coord_rejects, tris, culled;
 };
@@ -104,6 +111,26 @@ void sat_wait_vblank(void);
 void sat_read_pad(struct SatPad *pad);
 void sat_end_frame(int level, int x, int y, int z, unsigned int action, int actionArg, int camCutscene,
                    int dialog);
+// Music as CD audio (sat_audio.c): track seq + 1 for sequence seq. loop: from its loop point
+// on repeat (when the track has one). sat_music_update() once a frame: fades, and 1 when a
+// track that plays once has ended. Levels 0 .. 7 (SCSP send level, about 6 dB a step).
+void sat_music_init(void);
+unsigned int sat_vblank_count(void); // sat_main.c: 60 a second
+// Sound effects (sat_audio.c): play_sound()'s bits and source (camera space, or NULL)
+void sat_sfx_init(const void *pinned, unsigned int pinned_bytes, const void *cart_store);
+void sat_sfx_play(unsigned int bits, const float *pos);
+void sat_sfx_stop(unsigned int bits, const float *pos);
+void sat_sfx_stop_source(const float *pos);
+void sat_sfx_stop_banks(unsigned int mask);
+void sat_sfx_frame(void);
+void sat_music_play(int seq, int loop);
+void sat_music_stop(void);
+void sat_music_fade(int level, int frames);
+int sat_music_update(void);
+// Save data (the N64 EEPROM image) in the internal backup RAM, as one file through the BIOS.
+// sat_save_read() returns 0 when there is none (or no backup RAM): the game then starts clean.
+int sat_save_read(void *buf, unsigned int size);
+void sat_save_write(const void *buf, unsigned int size);
 // Boot diagnostics: shows the last step reached on screen (waits one vblank).
 void sat_mark(const char *step);
 // Last step reached, printed by the exception screen

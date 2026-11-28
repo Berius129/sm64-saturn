@@ -38,6 +38,10 @@ static uint32_t _vblank_phase;
 static volatile uint32_t _vblanks;
 static uint32_t _frame_vblanks; // how many the last frame took
 
+unsigned int sat_vblank_count(void) {
+    return _vblanks;
+}
+
 // Shown by libyaul's exception screen (patched in libyaul/libyaul/scu/bus/cpu/cpu_init.c)
 const char *sat_crumb;
 
@@ -77,6 +81,9 @@ const unsigned int sat_debug_warp_frame = SAT_WARP_FRAME;
 #define SAT_WARP_LEVEL 0
 #endif
 const unsigned int sat_debug_level = SAT_WARP_LEVEL; // LEVELWARP=<level number>, with WARP=<frame>
+// Unattended runs (bench.sh) skip the file and act selectors: no one is there to press A,
+// and frame numbers stay comparable with older runs (sm64_entry.c, sm64_menu.c)
+const unsigned int sat_skip_menus = SAT_AUTOPLAY;
 // Test builds (HEALTH=<0x100..0x880>): Mario's health held there, so the power meter shows
 #ifndef SAT_DEBUG_HEALTH
 #define SAT_DEBUG_HEALTH 0
@@ -660,6 +667,78 @@ static void _slave_wait(void) {
 }
 
 // Draws the polygon list the slave (now idle, or already on the next one) left
+// ---- Save data: one file in the internal backup RAM, through the BIOS backup library (BUP) ----
+// The BIOS copies the library into _bup_lib on init; its entry points are then in a table
+// (layout as in Sega's SBL, sega_bup.h). Unattended builds (bench.sh) leave the backup RAM
+// alone: they keep their profile log there.
+typedef struct { uint16_t unit_id, partition; } _bup_config_t;
+typedef struct {
+    uint8_t filename[12];
+    uint8_t comment[11];
+    uint8_t language;
+    uint32_t date;
+    uint32_t datasize;
+    uint16_t blocksize;
+} _bup_dir_t;
+typedef struct { uint32_t totalsize, totalblock, blocksize, freesize, freeblock, datanum; } _bup_stat_t;
+#define BUP_LIB_ADDRESS (*(volatile uint32_t *) 0x06000358)
+#define BUP_VECTOR(o) (*(volatile uint32_t *) (*(volatile uint32_t *) 0x06000354 + (o)))
+#define BUP_INIT ((void (*)(volatile uint32_t *, uint32_t *, _bup_config_t *)) BUP_LIB_ADDRESS)
+#define BUP_SELPART ((int32_t (*)(uint32_t, uint16_t)) BUP_VECTOR(4))
+#define BUP_STAT ((int32_t (*)(uint32_t, uint32_t, _bup_stat_t *)) BUP_VECTOR(12))
+#define BUP_WRITE ((int32_t (*)(uint32_t, _bup_dir_t *, volatile uint8_t *, uint8_t)) BUP_VECTOR(16))
+#define BUP_READ ((int32_t (*)(uint32_t, uint8_t *, volatile uint8_t *)) BUP_VECTOR(20))
+#define SAVE_NAME "SM64_SATURN" // 11 characters at most
+#define SAVE_MAX 512            // the 4 Kbit EEPROM
+
+static uint32_t _bup_lib[16384 / 4] SAT_LWRAM;
+static uint32_t _bup_work[8192 / 4] SAT_LWRAM;
+static _bup_config_t _bup_config[3];
+static int _bup_state; // 0 not tried yet, 1 ready, -1 none
+
+static bool _bup_ready(void) {
+    if (_bup_state == 0) {
+        _bup_stat_t stat;
+
+        _bup_state = -1;
+        if (sat_skip_menus) {
+            return false;
+        }
+        BUP_INIT(_bup_lib, _bup_work, _bup_config);
+        // Device 0, the internal memory: formatted, and room for the file (or the file itself)
+        if (BUP_SELPART(0, 0) == 0 && BUP_STAT(0, SAVE_MAX, &stat) == 0) {
+            _bup_state = 1;
+        }
+    }
+    return _bup_state > 0;
+}
+
+int sat_save_read(void *buf, unsigned int size) {
+    static uint8_t data[SAVE_MAX] __aligned(4);
+
+    if (size > SAVE_MAX || !_bup_ready() || BUP_READ(0, (uint8_t *) SAVE_NAME, data) != 0) {
+        return 0;
+    }
+    memcpy(buf, data, size);
+    return 1;
+}
+
+void sat_save_write(const void *buf, unsigned int size) {
+    static uint8_t data[SAVE_MAX] __aligned(4);
+    _bup_dir_t dir;
+
+    if (size > SAVE_MAX || !_bup_ready()) {
+        return;
+    }
+    memset(&dir, 0, sizeof(dir));
+    strcpy((char *) dir.filename, SAVE_NAME);
+    strcpy((char *) dir.comment, "MARIO 64"); // 10 characters at most
+    dir.language = 1;                       // English
+    dir.datasize = size;
+    memcpy(data, buf, size);
+    BUP_WRITE(0, &dir, data, 0); // 0: overwrite the old file
+}
+
 static void _draw(struct SatPolyList *polys) {
     const uint16_t t0 = cpu_frt_count_get();
     // The polygons are in the list the slave filled two frames ago as well
@@ -969,6 +1048,29 @@ int sat_stub_script(short arg, int reg) {
 }
 
 // Copies CART.BIN from the CD into the DRAM cartridge.
+// A file of the CD's root into dest, at most max bytes; its size, or -1 if it is not there
+static int32_t _load_file(const cdfs_filelist_t *filelist, const char *name, void *dest, uint32_t max) {
+    for (uint32_t i = 0; i < filelist->entries_count; i++) {
+        const cdfs_filelist_entry_t *const e = &filelist->entries[i];
+
+        if (strcmp(e->name, name) != 0) {
+            continue;
+        }
+        if (e->size > max) {
+            _halt("un archivo del CD no cabe donde va");
+        }
+        dbgio_printf(" cargando %s (%lu KB)...\n", name, e->size / 1024);
+        _text_flush();
+        vdp2_sync();
+        vdp2_sync_wait();
+        if (cd_block_sectors_read(e->starting_fad, dest, e->size) != 0) {
+            _halt("fallo al leer el CD");
+        }
+        return (int32_t) e->size;
+    }
+    return -1;
+}
+
 static void _load_cart_data(void) {
     static cdfs_filelist_t filelist;
 
@@ -982,26 +1084,24 @@ static void _load_cart_data(void) {
     cdfs_filelist_init(&filelist, entries, FILELIST_ENTRY_COUNT);
     cdfs_filelist_root_read(&filelist);
 
-    for (uint32_t i = 0; i < filelist.entries_count; i++) {
-        const cdfs_filelist_entry_t *const e = &filelist.entries[i];
-
-        if (strcmp(e->name, "CART.BIN") != 0) {
-            continue;
-        }
-        if (e->size > (uint32_t) (__cart_end - __cart_start)) {
-            _halt("CART.BIN no coincide con el ejecutable");
-        }
-        dbgio_printf(" cargando CART.BIN (%lu KB)...\n", e->size / 1024);
-        _text_flush();
-        vdp2_sync();
-        vdp2_sync_wait();
-        if (cd_block_sectors_read(e->starting_fad, __cart_start, e->size) != 0) {
-            _halt("fallo al leer CART.BIN");
-        }
-        cpu_cache_purge();
-        return;
+    if (_load_file(&filelist, "CART.BIN", __cart_start, (uint32_t) (__cart_end - __cart_start)) < 0) {
+        _halt("no se encontro CART.BIN en el CD");
     }
-    _halt("no se encontro CART.BIN en el CD");
+    // Sound effects (sat_audio.c): the cold ones in their part of the cart; those kept in sound
+    // RAM through LWRAM, which the game does not use yet
+    if (!sat_skip_menus) {
+        void *const store = (void *) SAT_SFX_CART_BASE;
+        const int32_t pinned = _load_file(&filelist, "SFXP.BIN", POOL_START,
+                                          (uint32_t) ((uint8_t *) POOL_END - (uint8_t *) POOL_START));
+
+        if ((uintptr_t) __cart_end > SAT_SFX_CART_BASE) {
+            _halt("CART.BIN llega a la zona de los efectos de sonido");
+        }
+        if (_load_file(&filelist, "SFXC.BIN", store, SAT_SFX_CART_MAX) >= 0 && pinned >= 0) {
+            sat_sfx_init(POOL_START, (unsigned int) pinned, store);
+        }
+    }
+    cpu_cache_purge();
 }
 
 // Watchdog: a frame that takes more than ~10 s is a hang; show where the game was.
@@ -1060,6 +1160,10 @@ int main(void) {
     cpu_frt_count_set(0);
 
     _load_cart_data();
+    // After the last read from the disc: from here on the drive plays music
+    if (!sat_skip_menus) {
+        sat_music_init();
+    }
 #if SAT_PCPROF
     // After the CD reads: with the sampling interrupt on, reading CART.BIN hung
     _pc_start(false);

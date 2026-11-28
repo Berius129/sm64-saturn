@@ -13,6 +13,7 @@ SH_PROGRAM:= sm64sat
 SH_SRCS:= \
 	src/sat_main.c \
 	src/sat_render.c \
+	src/sat_audio.c \
 	src/stubs_auto.c
 
 # Decomp objects (built by build_objs.sh with the decomp's own headers), as an archive so the
@@ -63,6 +64,19 @@ cd/CART.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
 	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .cart=alloc,load,contents -j .cart $< $@
 
 pre-build-iso: cd/CART.BIN
+
+# disc/sm64sat.cue: the disc as Mednafen opens it. libyaul's cue names the music tracks as
+# audio-tracks/NN.bin, and Mednafen refuses paths with a slash in a cue sheet: here the image
+# and the tracks sit together (links) under names without one.
+post-build-iso:
+	$(ECHO)mkdir -p disc
+	$(ECHO)ln -sf ../$(SH_PROGRAM).iso disc/$(SH_PROGRAM).iso
+	$(ECHO)printf 'FILE "%s" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n' $(SH_PROGRAM).iso > disc/$(SH_PROGRAM).cue
+	$(ECHO)n=2; for t in $$(ls audio-tracks/*.bin 2>/dev/null | sort); do \
+	    ln -sf ../$$t disc/track$$(printf %02d $$n).bin; \
+	    printf 'FILE "track%02d.bin" BINARY\n  TRACK %02d AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n' $$n $$n >> disc/$(SH_PROGRAM).cue; \
+	    n=$$((n + 1)); \
+	done
 
 # Relink when the decomp objects change (build_objs.sh rebuilds the archive)
 $(SH_BUILD_PATH)/$(SH_PROGRAM).elf: $(LIBSM64)

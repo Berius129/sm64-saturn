@@ -110,6 +110,7 @@ static uintptr_t sTimg;  // last G_SETTIMG address (what G_LOADBLOCK pulls into 
 static struct TexInfo sTexInfo = { NULL, 0, 0, 0, 0, SAT_TEX_NONE }; // the render tile
 static s32 sTextureOn;
 static s32 sCombineTexel = TRUE; // the color combiner reads a texture (G_SETCOMBINE)
+static s32 sCombineShade = TRUE; // ... and the vertex colors (not G_CC_DECALRGBA)
 static u32 sOtherModeL;           // G_SETOTHERMODE_L state: the render mode
 static u32 sOtherModeH;           // G_SETOTHERMODE_H state: the cycle type (see cmd_texrect())
 static u32 sXlu;                  // SAT_TEX_XLU if the render mode blends, else 0
@@ -820,6 +821,12 @@ static s32 tex_average(struct AvgCache *cache, const struct TexInfo *ti, u32 *rg
 
 // Untextured Gouraud polygon: ti NULL for vertex colors only; far: the texture's average
 // instead of samples. FALSE if there is nothing to draw (all transparent).
+// Set by draw_clamped() for faces (keep_face_texture()): the texture's color as the base and the
+// vertex colors as Gouraud offsets (shade_entry()), the way the textured part next to it is
+// shaded. Multiplied instead, the skin around Peach's eyes was grayer in the shade than the
+// eyes' own skin texels, which VDP1 darkens by subtracting.
+static s32 sShadeAdditive;
+
 static s32 simple_poly(struct AvgCache *cache, const struct TexInfo *ti, s32 far, const struct XVtx *v0,
                        const struct XVtx *v1, const struct XVtx *v2, struct SatPoly *p) {
     const struct XVtx *v[3];
@@ -861,8 +868,9 @@ static s32 simple_poly(struct AvgCache *cache, const struct TexInfo *ti, s32 far
                 continue;
             }
         }
-        rgb[k] = (MODULATE(c >> 16, v[k]->r) << 16) | (MODULATE((c >> 8) & 0xFF, v[k]->g) << 8)
-                 | MODULATE(c & 0xFF, v[k]->b);
+        rgb[k] = sShadeAdditive ? c & 0xFFFFFF
+                                : (MODULATE(c >> 16, v[k]->r) << 16) | (MODULATE((c >> 8) & 0xFF, v[k]->g) << 8)
+                                      | MODULATE(c & 0xFF, v[k]->b);
         opaque++;
     }
     if (opaque == 0) {
@@ -889,7 +897,7 @@ static s32 simple_poly(struct AvgCache *cache, const struct TexInfo *ti, s32 far
         r = r < 0 ? 0 : (r > 31 ? 31 : r);
         g = g < 0 ? 0 : (g > 31 ? 31 : g);
         b = b < 0 ? 0 : (b > 31 ? 31 : b);
-        p->shade[k] = 0x8000 | (b << 10) | (g << 5) | r;
+        p->shade[k] = sShadeAdditive ? shade_entry(v[k]->r, v[k]->g, v[k]->b) : 0x8000 | (b << 10) | (g << 5) | r;
     }
     p->shade[3] = p->shade[2];
     p->xy[0] = XY(v0);
@@ -1773,9 +1781,12 @@ static void split_tri(const struct XVtx *v0, const struct XVtx *v1, const struct
 // such textures (the castle's ornaments) stays in the average color, and compiled.
 extern u8 __cart_actors_start[], __cart_actors_end[];
 static uintptr_t sTopDl; // the display list the master list called last
+static inline s32 actor_dl(void) {
+    return sTopDl >= (uintptr_t) __cart_actors_start && sTopDl < (uintptr_t) __cart_actors_end;
+}
 static inline s32 keep_face_texture(void) {
     return sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING) && sTexInfo.w * sTexInfo.h <= 32 * 32
-           && sTopDl >= (uintptr_t) __cart_actors_start && sTopDl < (uintptr_t) __cart_actors_end;
+           && actor_dl();
 }
 
 static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
@@ -2553,7 +2564,9 @@ static void draw_clamped(const struct XVtx *v0, const struct XVtx *v1, const str
         m = uv_clip(poly, n, edge, FALSE, past);
         for (i = 1; i + 1 < m; i++) {
             if (!sTexInfo.over_shade) { // the shade under it shows there
+                sShadeAdditive = keep_face_texture();
                 draw_untextured(&sTexInfo, &past[0], &past[i], &past[i + 1], screen_area2(&past[0], &past[i], &past[i + 1]), 0);
+                sShadeAdditive = FALSE;
             }
         }
         n = uv_clip(poly, n, edge, TRUE, next);
@@ -2702,9 +2715,10 @@ static s32 fast_batch(void) {
     }
     if (textured) {
         // Compromise: a cut-out that repeats (fences, grates) is a flat polygon in the average
-        // color of its opaque texels. Clamped ones stay sprites (trees: clamp_sprite()).
-        if ((sTexInfo.cutout && sTexInfo.clamp == (CLAMP_S | CLAMP_T)) || sTexInfo.over_shade || sTileMirror || sTexInfo.w == 0 || sTexInfo.h == 0
-            || keep_face_texture()) {
+        // color of its opaque texels. Clamped ones stay sprites (trees: clamp_sprite()), and so
+        // do characters' (Lakitu's eyes repeat, and were a gray box: white and black averaged).
+        if ((sTexInfo.cutout && (sTexInfo.clamp == (CLAMP_S | CLAMP_T) || actor_dl())) || sTexInfo.over_shade || sTileMirror
+            || sTexInfo.w == 0 || sTexInfo.h == 0 || keep_face_texture()) {
             return FALSE;
         }
         sTexInfo.rim_clear = sTexInfo.cutout ? FALSE : tex_rim_clear(&sTexInfo);
@@ -2914,7 +2928,8 @@ static s32 ortho_quads(void) {
         for (j = 0; j < 4; j++) {
             const struct XVtx *v = smooth ? t[j] : v0;
 
-            sh[j] = (v->r & v->g & v->b) == 255 ? SAT_SHADE_NEUTRAL : shade_entry(v->r, v->g, v->b);
+            // G_CC_DECALRGBA ignores them: the act selector's wood sign has (0, 0, 127) there
+            sh[j] = !sCombineShade || (v->r & v->g & v->b) == 255 ? SAT_SHADE_NEUTRAL : shade_entry(v->r, v->g, v->b);
         }
         p = &sPolys[sPolyCount++];
         for (j = 0; j < 4; j++) {
@@ -3130,6 +3145,9 @@ static void update_flags(void) {
     sTexInfo.fmt = (sTexInfo.fmt & SAT_TEX_FMT) | sXlu | sTint;
 }
 
+// G_SETFILLCOLOR; the frame's back screen color (struct SatPolyList.back_color)
+static u32 sFillColor, sBackColor;
+
 static void run_dl(const Gfx *dl) {
     const Gfx *stack[MAX_DL_DEPTH];
     s32 sp = 0;
@@ -3336,6 +3354,8 @@ static void run_dl(const Gfx *dl) {
                                 || d == G_CCMUX_TEXEL1 || aa == G_ACMUX_TEXEL0 || aa == G_ACMUX_TEXEL1
                                 || ab == G_ACMUX_TEXEL0 || ab == G_ACMUX_TEXEL1 || ac == G_ACMUX_TEXEL0
                                 || ac == G_ACMUX_TEXEL1 || ad == G_ACMUX_TEXEL0 || ad == G_ACMUX_TEXEL1;
+                sCombineShade = a == G_CCMUX_SHADE || b == G_CCMUX_SHADE || c == G_CCMUX_SHADE
+                                || c == G_CCMUX_SHADE_ALPHA || d == G_CCMUX_SHADE;
                 // Texel times the environment or primitive color (G_CC_FADEA: text): (a - 0) * c + 0
                 // with a texel and the other a constant. 0 is 15 in a and b, 7 in d.
                 // (texel - shade) * texel alpha + shade: Mario's eyes, mustache, sideburns, cap logo,
@@ -3372,6 +3392,19 @@ static void run_dl(const Gfx *dl) {
                 update_flags();
                 break;
             }
+            case (u8) G_SETFILLCOLOR:
+                sFillColor = w1;
+                break;
+            case (u8) G_FILLRECT:
+                // Only the background node's full-screen fill: it becomes the color of the
+                // frame's clear polygon (sat_render.c). lrx, lry in w0, ulx, uly in w1 (10.2)
+                if ((((w0 >> 12) & 0xFFF) >> 2) - (((w1 >> 12) & 0xFFF) >> 2) >= 300
+                    && ((w0 & 0xFFF) >> 2) - ((w1 & 0xFFF) >> 2) >= 200) {
+                    const u32 c = sFillColor & 0xFFFF; // RGBA5551
+
+                    sBackColor = 0x8000 | ((c >> 1) & 31) << 10 | ((c >> 6) & 31) << 5 | ((c >> 11) & 31);
+                }
+                break;
             case (u8) G_SETENVCOLOR:
                 sEnvColor = w1;
                 update_flags();
@@ -3458,6 +3491,7 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     sDeferredCount = sWorkTotal = sWorkDeferred = 0;
     sPolyCount = sVerts = sNearRejects = sCoordRejects = sTris = sCulled = sTiles = 0;
     sTileMirror = 0;
+    sBackColor = 0;
     sMirrorActive = sMirrorDone = FALSE;
 #if SAT_LOWTEX
     if (nat_init()) {
@@ -3496,7 +3530,7 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     sGeometryMode = 0;
     sTexInfo.tex = NULL;
     sTextureOn = 0;
-    sCombineTexel = TRUE;
+    sCombineTexel = sCombineShade = TRUE;
     sOtherModeL = sOtherModeH = 0;
     sTexInfo.cutout = FALSE;
     sTexInfo.depth_mode = DEPTH_MEAN;
@@ -3527,6 +3561,7 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     out->count = sPolyCount;
     out->deferred = sDeferred;
     out->deferred_count = sDeferredCount;
+    out->back_color = sBackColor;
     out->verts = sVerts;
     out->near_rejects = sNearRejects;
     out->coord_rejects = sCoordRejects;

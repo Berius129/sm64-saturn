@@ -109,7 +109,7 @@ static s32 nat_init(void) {
     NAT_CARVE(sRemapStamp, u16 *, NAT_CAP_VTX * 2);
     NAT_CARVE(sTmpChunks, struct NatChunk *, NAT_MAX_CELLS * 2 * sizeof(struct NatChunk));
 #undef NAT_CARVE
-    if (p > SAT_SURF_CACHE_BASE) {
+    if (p > SAT_SFX_CART_BASE) {
         done = -1;
         return FALSE;
     }

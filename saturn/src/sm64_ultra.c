@@ -119,19 +119,26 @@ void osContGetReadData(OSContPad *pad) {
     pad[0].errnum = 0;
 }
 
-// EEPROM: kept in RAM for now (no backup memory yet).
+// EEPROM: a copy in RAM, loaded from the backup RAM on the first read and written back whole
+// on every write (sat_main.c)
+static s32 sEepromLoaded;
 s32 osEepromProbe(UNUSED OSMesgQueue *mq) {
     sat_mark("osEepromProbe");
     return EEPROM_TYPE_4K;
 }
 
 s32 osEepromLongRead(UNUSED OSMesgQueue *mq, u8 address, u8 *buffer, int nbytes) {
+    if (!sEepromLoaded) {
+        sEepromLoaded = TRUE;
+        sat_save_read(sEeprom, sizeof(sEeprom));
+    }
     memcpy(buffer, sEeprom + address * EEPROM_BLOCK_SIZE, nbytes);
     return 0;
 }
 
 s32 osEepromLongWrite(UNUSED OSMesgQueue *mq, u8 address, u8 *buffer, int nbytes) {
     memcpy(sEeprom + address * EEPROM_BLOCK_SIZE, buffer, nbytes);
+    sat_save_write(sEeprom, sizeof(sEeprom));
     return 0;
 }
 

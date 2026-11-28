@@ -34,3 +34,7 @@ saturn/undef_raw.txt
 saturn/provided.txt
 saturn/undefined-cat.txt
 emu/last-run.log
+
+# Music rendered from the game (saturn/audio/build_music.sh)
+saturn/audio-tracks/
+saturn/disc/

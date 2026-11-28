@@ -650,6 +650,10 @@ void sat_render_scene(const struct SatScene *s) {
 void sat_render_polys(const struct SatPolyList *list) {
     const int count = list->count < MAX_POLYS ? list->count : MAX_POLYS;
 
+    // The game's own background color, when it has one (the act selector's white)
+    vdp1_cmdt_color_set(&_list->cmdts[CMD_CLEAR],
+                        list->back_color != 0 ? (rgb1555_t) { .raw = list->back_color } : BACKGROUND);
+
     // Each bucket keeps list order (chained from the last polygon back): at equal depth, what
     // the game draws later goes on top, as the N64 z-buffer has it for a window or a decal on a
     // wall (the castle's stained glass sank into its wall the other way round).
