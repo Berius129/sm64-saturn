@@ -30,7 +30,14 @@ SECTIONS
   {
      PROVIDE (___cart_start = .);
      *libsm64.a:assets_*.o(.rodata .rodata.* .data .data.*)
+     /* Mario, and the objects every level shares (doors and their star signs, coins...): not in
+      * the range below */
+     *libsm64.a:actors_group0.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:actors_common0.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:actors_common1.o(.rodata .rodata.* .data .data.*)
+     PROVIDE (___cart_actors_start = .); /* characters' models: sm64_gfx.c keep_face_texture() */
      *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)
+     PROVIDE (___cart_actors_end = .);
      *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
      *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
      *(.cart.symtab) /* PCPROF builds only (sat_main.c) */

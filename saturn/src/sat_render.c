@@ -55,7 +55,7 @@ static int16_vec2_t _proj[MAX_POLYS][3] SAT_LWRAM;
 #define BUCKET_OVERLAY BUCKET_COUNT
 #define BUCKET_BACKGROUND (BUCKET_COUNT + 1)
 static uint16_t _bucket_head[BUCKET_COUNT + 2];
-static uint16_t _next[MAX_POLYS] SAT_LWRAM;
+static uint16_t _next[MAX_POLYS]; // HWRAM: read and written once per polygon, twice
 #define NONE 0xFFFF
 
 // Base colors (5-bit) per SatTriKind: floor, wall, ceiling, object
@@ -678,24 +678,45 @@ void sat_render_polys(const struct SatPolyList *list) {
         for (uint16_t i = _bucket_head[k]; i != NONE; i = _next[i]) {
             const struct SatPoly *p = &list->polys[i];
             const int16_vec2_t *const quad = (const int16_vec2_t *) p->xy;
-            const uint32_t vram = (p->tex != NULL && (p->tfmt & SAT_TEX_FMT) != SAT_TEX_NONE) ? (k == BUCKET_OVERLAY ? _ovl_get(p) : _tex_get(p)) : 0;
-            const uint32_t xlu = p->tfmt & SAT_TEX_XLU;
+            // Untextured (tex NULL or SAT_TEX_UNTEXTURED_XLU): tfmt is not read, it is a cache line on
+            const void *const tex = p->tex;
+            const uint32_t untextured = (uintptr_t) tex <= (uintptr_t) SAT_TEX_UNTEXTURED_XLU;
+            const uint32_t vram = (!untextured && (p->tfmt & SAT_TEX_FMT) != SAT_TEX_NONE) ? (k == BUCKET_OVERLAY ? _ovl_get(p) : _tex_get(p)) : 0;
+            const uint32_t xlu = untextured ? tex == SAT_TEX_UNTEXTURED_XLU : p->tfmt & SAT_TEX_XLU;
             // Per-corner offsets, on the texels or on the polygon color alike
             uint32_t gouraud = 0;
-            if (p->shade[0] != SAT_SHADE_NEUTRAL || p->shade[1] != SAT_SHADE_NEUTRAL
-                || p->shade[2] != SAT_SHADE_NEUTRAL || p->shade[3] != SAT_SHADE_NEUTRAL) {
-                volatile uint16_t *table = (volatile uint16_t *) VDP1_VRAM(gouraud_next);
-                table[0] = p->shade[0];
-                table[1] = p->shade[1];
-                table[2] = p->shade[2];
-                table[3] = p->shade[3];
+            // The four entries as two words: one compare and one VRAM store each
+            const uint32_t sh01 = *(const uint32_t *) &p->shade[0], sh23 = *(const uint32_t *) &p->shade[2];
+            if (sh01 != ((SAT_SHADE_NEUTRAL << 16) | SAT_SHADE_NEUTRAL) || sh23 != ((SAT_SHADE_NEUTRAL << 16) | SAT_SHADE_NEUTRAL)) {
+                volatile uint32_t *table = (volatile uint32_t *) VDP1_VRAM(gouraud_next);
+                table[0] = sh01;
+                table[1] = sh23;
                 gouraud = gouraud_next;
                 gouraud_next += 8;
             }
-            if (vram != 0) {
-                _textured(cmd, vram, p->tw, p->th, quad, gouraud, xlu);
-            } else {
-                _polygon(cmd, (rgb1555_t) { .raw = p->color }, quad, gouraud, xlu);
+            // The command as 8 words: what _textured() and _polygon() write, without their
+            // field-by-field stores and read-modify-writes
+            {
+                uint32_t *const w = (uint32_t *) cmd;
+                const uint32_t pmod = (xlu ? 0x100 : 0) | (gouraud ? VDP1_CMDT_CC_GOURAUD : VDP1_CMDT_CC_REPLACE);
+
+                if (vram != 0) {
+                    // Distorted sprite: RGB 32768 (bits 5-3), end codes off (bit 7)
+                    w[0] = (uint32_t) VDP1_CMDT_DISTORTED_SPRITE << 16;
+                    w[1] = (pmod | (VDP1_CMDT_CM_RGB_32768 << 3) | 0x80) << 16;
+                    w[2] = (((vram >> 3) & 0xFFFF) << 16) | ((((uint32_t) (p->tw >> 3) << 8) | p->th) & 0x3FFF);
+                } else {
+                    // Polygon: end code and transparent pixel bits set, or the VDP1 draws nothing
+                    w[0] = (uint32_t) VDP1_CMDT_POLYGON << 16;
+                    w[1] = ((pmod | 0xC0) << 16) | p->color;
+                    w[2] = 0;
+                }
+                w[3] = (uint32_t) p->xy[0];
+                w[4] = (uint32_t) p->xy[1];
+                w[5] = (uint32_t) p->xy[2];
+                w[6] = (uint32_t) p->xy[3];
+                w[7] = ((gouraud >> 3) & 0xFFFF) << 16;
+                (void) quad;
             }
             cmd++;
         }

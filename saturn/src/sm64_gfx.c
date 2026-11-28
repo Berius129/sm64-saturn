@@ -25,6 +25,15 @@
 enum { DEPTH_MEAN, DEPTH_NEAREST, DEPTH_FARTHEST }; // see corner_depth()
 #define SPLIT_SIMPLE_AREA2 8192 // simple polygons bigger than this (twice the screen area) are split
 #define MAX_COMMANDS 30000 // safety net: a list that wanders into stub data never hits G_ENDDL
+// Low-detail textures (compromise for frame rate): perspective triangles are Gouraud polygons in
+// their texture's average color, no tiles; cut-outs, blends over shade and screen space keep them
+#ifndef SAT_LOWTEX
+#define SAT_LOWTEX 1
+#endif
+// Static display lists compiled to native meshes (gfx_native.inc), with SAT_LOWTEX
+#ifndef SAT_NATIVE
+#define SAT_NATIVE 1
+#endif
 #define SCREEN_HALF_W 160  // half height is 3/4 of this (see project())
 
 typedef s32 XMat4[4][4]; // 16.16
@@ -69,7 +78,7 @@ static s32 sVerts, sNearRejects, sCoordRejects, sTris, sCulled, sTiles;
 s32 gSatDlOverruns;
 // Profiling inside the interpreter: ticks spent in vertex/triangle/matrix/other commands,
 // and how many commands/vertices/triangles/tiles were processed (read by sm64_profile.c)
-u32 gSatGfxTicks[4];
+u32 gSatGfxTicks[5];
 u32 gSatGfxCount[4];
 
 static XMat4 sMvStack[MAX_MTX_DEPTH];
@@ -79,6 +88,15 @@ static XMat4 sProj;
 // z } so the vertex loop reads them in order. Rebuilt only when a vertex needs it.
 static s32 sXf[3][4];
 static s32 sMvpDirty;
+// Capturing a display list into a native mesh (gfx_native.inc)
+static s32 sCapActive;
+static void cap_vtx(const Vtx *v, s32 n, s32 v0);
+extern u32 gSatNatStats[6];
+// Bench diagnostics: vertices interpreted per master-list display list, this frame
+#define DL_STATS 48
+u32 gSatDlStats[DL_STATS][3]; // display list, vertices, ticks
+static s32 sDlStat = -1;
+static u16 sDlStatT0;
 // Orthographic projection (the sky, menus, text, the HUD): w is scaled up by 1 << ORTHO_SHIFT,
 // see update_mvp(). What it draws is not depth sorted, see flush_tris().
 #define ORTHO_SHIFT 4
@@ -208,6 +226,21 @@ static void update_mvp(void) {
         sMvpDirty = FALSE;
         return;
     }
+    // A plain perspective (guPerspective: clip x, y and w each from one entry) in 12 products
+    if (sProj[1][0] == 0 && sProj[2][0] == 0 && sProj[3][0] == 0 && sProj[0][1] == 0 && sProj[2][1] == 0
+        && sProj[3][1] == 0 && sProj[0][3] == 0 && sProj[1][3] == 0 && sProj[3][3] == 0) {
+        const s32 p0 = sProj[0][0], p1 = sProj[1][1], p3 = sProj[2][3];
+
+        for (i = 0; i < 4; i++) {
+            const s64 x = (s64) mv[i * 4] * p0, y = (s64) mv[i * 4 + 1] * p1, w = (s64) mv[i * 4 + 2] * p3;
+
+            sXf[0][(i + 1) & 3] = (s32) (((u32) (x >> 32) << 16) | ((u32) x >> 16));
+            sXf[1][(i + 1) & 3] = (s32) (((u32) (y >> 32) << 16) | ((u32) y >> 16));
+            sXf[2][(i + 1) & 3] = (s32) (((u32) (w >> 32) << 16) | ((u32) w >> 16));
+        }
+        sMvpDirty = FALSE;
+        return;
+    }
     for (r = 0; r < 3; r++) {
         const s32 j = sColumn[r];
 
@@ -264,7 +297,7 @@ static void cmd_mtx(u32 params, const Mtx *m) {
 
 // Clip-space outcodes: near plane plus a guard band around the screen (GUARD times the
 // half-screen size), so nothing handed to the VDP1 is huge or behind the camera.
-#define GUARD 3
+#define GUARD 4 // at MAX_COORD across (4 half widths): fewer big triangles near the camera need clipping
 #define OUT_NEAR 0x01
 #define OUT_RIGHT 0x02
 #define OUT_LEFT 0x04
@@ -340,93 +373,255 @@ static void update_light(void) {
     sLightDirty = FALSE;
 }
 
+// One vertex: clip coordinates, outcode, screen position, texture coordinates and color
+static inline void xform_vtx(const Vtx *v, struct XVtx *dst, u32 lit, s32 scaleS, s32 scaleT) {
+    const Vtx_t *src = &v->v;
+    const s32 *m = sXf[0];
+    s32 pos[3];
+    const s32 *pv = pos;
+    s32 cx, cy, cw, tmp, lim;
+    u32 out = 0;
+
+    pos[0] = src->ob[0];
+    pos[1] = src->ob[1];
+    pos[2] = src->ob[2];
+    __asm__(XFORM_COLUMN("%[cx]") XFORM_COLUMN("%[cy]") XFORM_COLUMN("%[cw]")
+            : [cx] "=&r"(cx), [cy] "=&r"(cy), [cw] "=&r"(cw), [tmp] "=&r"(tmp), [m] "+r"(m), [v] "+r"(pv)
+            : "m"(pos), "m"(sXf)
+            : "mach", "macl", "t");
+    dst->cx = cx;
+    dst->cy = cy;
+    dst->cw = cw;
+    lim = GUARD * cw;
+    if (cw < NEAR_CW) out |= OUT_NEAR;
+    if (cx > lim) out |= OUT_RIGHT;
+    if (cx < -lim) out |= OUT_LEFT;
+    if (cy > lim) out |= OUT_TOP;
+    if (cy < -lim) out |= OUT_BOTTOM;
+    dst->out = out;
+    if (out == 0) {
+        // Perspective: start 1/w on the divider now, it runs while the rest is computed
+        DIVU_DVSR = cw;
+        DIVU_DVDNTH = SCREEN_HALF_W;
+        DIVU_DVDNTL = 0;
+    } else if (out & OUT_NEAR) {
+        sNearRejects++;
+    } else {
+        sCoordRejects++;
+    }
+    // tc is s10.5; the scale is 0.16 -> texels
+    dst->s = mulhi(src->tc[0], scaleS);
+    dst->t = mulhi(src->tc[1], scaleT);
+    if (lit) {
+        // cn holds a model-space normal; the light is in model space too (update_light())
+        const s8 *nrm = ((const Vtx_tn *) src)->n;
+        s32 d = nrm[0] * sLightModel[0] + nrm[1] * sLightModel[1] + nrm[2] * sLightModel[2];
+
+        u32 r = sAmbientCol[0], g = sAmbientCol[1], b = sAmbientCol[2];
+
+        if (d > 0) {
+            d = (u32) (d << 1) >> 8; // d >> 7
+            if (d > 127) {
+                d = 127;
+            }
+            r += (sLightK[0] * d) >> 16;
+            g += (sLightK[1] * d) >> 16;
+            b += (sLightK[2] * d) >> 16;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+        }
+        dst->r = r;
+        dst->g = g;
+        dst->b = b;
+    } else {
+        dst->r = src->cn[0];
+        dst->g = src->cn[1];
+        dst->b = src->cn[2];
+    }
+    if (out == 0) {
+        const s32 inv = DIVU_DVDNTL;
+
+        dst->x = SCREEN_X(cx, inv);
+        dst->y = SCREEN_Y(cy, inv);
+    }
+}
+
+// ---- Vertex batch culling ----
+// Static vertex arrays (in the cart) get a bounding sphere, cached by address. A batch whose
+// sphere lies wholly beyond one side of the screen (or behind the near plane) is not
+// transformed: its slots remember the side (sCullPlane) and their source. A triangle with all
+// three corners beyond the same side is dropped; one that needs such a vertex otherwise
+// transforms it then (cull_finish()), with the same state: anything that changes the transform
+// finishes the pending ones first (cull_flush()).
+#ifndef SAT_VTXCULL
+#define SAT_VTXCULL 0
+#endif
+#define BOUND_CACHE_SIZE 1024
+#define OUT_CULLED 0x20 // in XVtx.out: not transformed yet, see sCullPlane
+struct BoundEntry {
+    const Vtx *v;
+    s16 c[3];
+    u16 h[3]; // half extents
+    u8 n;
+};
+static struct BoundEntry sBounds[SAT_VTXCULL ? BOUND_CACHE_SIZE : 1] SAT_LWRAM;
+static u8 sCullPlane[26];
+static const Vtx *sCullSrc[26];
+static s32 sCullPending;
+u32 gSatCullStats[2]; // batches culled, vertices skipped (this frame)
+
+#define CART_START 0x02400000u
+#define CART_END 0x02800000u
+
+static const struct BoundEntry *bound_get(const Vtx *v, s32 n) {
+    const uintptr_t a = (uintptr_t) v;
+    struct BoundEntry *e = &sBounds[((a >> 4) ^ (a >> 14)) & ((SAT_VTXCULL ? BOUND_CACHE_SIZE : 1) - 1)];
+    s32 lo[3], hi[3], k, j;
+
+    if (e->v == v && e->n == n) {
+        return e;
+    }
+    for (j = 0; j < 3; j++) {
+        lo[j] = hi[j] = v[0].v.ob[j];
+    }
+    for (k = 1; k < n; k++) {
+        for (j = 0; j < 3; j++) {
+            const s32 c = v[k].v.ob[j];
+
+            lo[j] = c < lo[j] ? c : lo[j];
+            hi[j] = c > hi[j] ? c : hi[j];
+        }
+    }
+    for (j = 0; j < 3; j++) {
+        e->c[j] = (s16) ((lo[j] + hi[j]) >> 1);
+        e->h[j] = (u16) (((u32) (hi[j] - lo[j]) >> 1) + 1);
+    }
+    e->v = v;
+    e->n = (u8) n;
+    return e;
+}
+
+static inline s32 iabs32(s32 a) {
+    return a < 0 ? -a : a;
+}
+
+// How far a box of half extents h reaches along a row of the transform (clip units, >> 8 as the
+// transform): the box's support, exact
+static inline s32 box_reach(const u16 *h, s32 m1, s32 m2, s32 m3) {
+    return (s32) (((s64) h[0] * iabs32(m1) + (s64) h[1] * iabs32(m2) + (s64) h[2] * iabs32(m3)) >> 8);
+}
+
+// 1..5: the side of the screen the whole box lies beyond (right, left, top, bottom, behind)
+static s32 bound_side(const struct BoundEntry *e) {
+    s32 pos[3], cx, cy, cw, tmp;
+    const s32 *m = sXf[0];
+    const s32 *pv = pos;
+    const s32(*x)[4] = (const s32(*)[4]) sXf;
+
+    pos[0] = e->c[0];
+    pos[1] = e->c[1];
+    pos[2] = e->c[2];
+    __asm__(XFORM_COLUMN("%[cx]") XFORM_COLUMN("%[cy]") XFORM_COLUMN("%[cw]")
+            : [cx] "=&r"(cx), [cy] "=&r"(cy), [cw] "=&r"(cw), [tmp] "=&r"(tmp), [m] "+r"(m), [v] "+r"(pv)
+            : "m"(pos), "m"(sXf)
+            : "mach", "macl", "t");
+    if (cw + box_reach(e->h, x[2][1], x[2][2], x[2][3]) < NEAR_CW) return 5;
+    if (cx - cw > box_reach(e->h, x[0][1] - x[2][1], x[0][2] - x[2][2], x[0][3] - x[2][3])) return 1;
+    if (-cx - cw > box_reach(e->h, x[0][1] + x[2][1], x[0][2] + x[2][2], x[0][3] + x[2][3])) return 2;
+    if (cy - cw > box_reach(e->h, x[1][1] - x[2][1], x[1][2] - x[2][2], x[1][3] - x[2][3])) return 3;
+    if (-cy - cw > box_reach(e->h, x[1][1] + x[2][1], x[1][2] + x[2][2], x[1][3] + x[2][3])) return 4;
+    return 0;
+}
+
 static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     struct XVtx *dst = &sVtx[v0];
     const u32 lit = sGeometryMode & G_LIGHTING;
     const s32 scaleS = sTexScaleS, scaleT = sTexScaleT;
+    s32 k;
 
     if (n > 16 - v0) {
         n = 16 - v0;
     }
+    if (n <= 0) {
+        return;
+    }
+#if SAT_LOWTEX
+    if (sCapActive) {
+        cap_vtx(v, n, v0);
+    }
+#endif
     if (sMvpDirty) {
         update_mvp();
     }
     if (lit && sLightDirty) {
         update_light();
     }
-    sVerts += n;
-    for (; n > 0; n--, v++, dst++) {
-        const Vtx_t *src = &v->v;
-        const s32 *m = sXf[0];
-        s32 pos[3];
-        const s32 *pv = pos;
-        s32 cx, cy, cw, tmp, lim;
-        u32 out = 0;
+    if (SAT_VTXCULL && !sOrtho && n >= 3 && (uintptr_t) v >= CART_START && (uintptr_t) v < CART_END) {
+        const s32 side = bound_side(bound_get(v, n));
 
-        pos[0] = src->ob[0];
-        pos[1] = src->ob[1];
-        pos[2] = src->ob[2];
-        __asm__(XFORM_COLUMN("%[cx]") XFORM_COLUMN("%[cy]") XFORM_COLUMN("%[cw]")
-                : [cx] "=&r"(cx), [cy] "=&r"(cy), [cw] "=&r"(cw), [tmp] "=&r"(tmp), [m] "+r"(m), [v] "+r"(pv)
-                : "m"(pos), "m"(sXf)
-                : "mach", "macl", "t");
-        dst->cx = cx;
-        dst->cy = cy;
-        dst->cw = cw;
-        lim = GUARD * cw;
-        if (cw < NEAR_CW) out |= OUT_NEAR;
-        if (cx > lim) out |= OUT_RIGHT;
-        if (cx < -lim) out |= OUT_LEFT;
-        if (cy > lim) out |= OUT_TOP;
-        if (cy < -lim) out |= OUT_BOTTOM;
-        dst->out = out;
-        if (out == 0) {
-            // Perspective: start 1/w on the divider now, it runs while the rest is computed
-            DIVU_DVSR = cw;
-            DIVU_DVDNTH = SCREEN_HALF_W;
-            DIVU_DVDNTL = 0;
-        } else if (out & OUT_NEAR) {
-            sNearRejects++;
-        } else {
-            sCoordRejects++;
-        }
-        // tc is s10.5; the scale is 0.16 -> texels
-        dst->s = mulhi(src->tc[0], scaleS);
-        dst->t = mulhi(src->tc[1], scaleT);
-        if (lit) {
-            // cn holds a model-space normal; the light is in model space too (update_light())
-            const s8 *nrm = ((const Vtx_tn *) src)->n;
-            s32 d = nrm[0] * sLightModel[0] + nrm[1] * sLightModel[1] + nrm[2] * sLightModel[2];
-
-            u32 r = sAmbientCol[0], g = sAmbientCol[1], b = sAmbientCol[2];
-
-            if (d > 0) {
-                d = (u32) (d << 1) >> 8; // d >> 7
-                if (d > 127) {
-                    d = 127;
-                }
-                r += (sLightK[0] * d) >> 16;
-                g += (sLightK[1] * d) >> 16;
-                b += (sLightK[2] * d) >> 16;
-                if (r > 255) r = 255;
-                if (g > 255) g = 255;
-                if (b > 255) b = 255;
+        if (side != 0) {
+            for (k = 0; k < n; k++) {
+                sCullPlane[v0 + k] = side;
+                sCullSrc[v0 + k] = v + k;
+                dst[k].out = OUT_CULLED;
             }
-            dst->r = r;
-            dst->g = g;
-            dst->b = b;
-        } else {
-            dst->r = src->cn[0];
-            dst->g = src->cn[1];
-            dst->b = src->cn[2];
-        }
-        if (out == 0) {
-            const s32 inv = DIVU_DVDNTL;
-
-            dst->x = SCREEN_X(cx, inv);
-            dst->y = SCREEN_Y(cy, inv);
+            sCullPending = TRUE;
+            gSatCullStats[0]++;
+            gSatCullStats[1] += n;
+            return;
         }
     }
+    sVerts += n;
+#if SAT_LOWTEX
+    gSatNatStats[2] += n;
+    if (sDlStat >= 0) {
+        gSatDlStats[sDlStat][1] += n;
+    }
+#endif
+    for (k = 0; k < n; k++) {
+        sCullPlane[v0 + k] = 0;
+        xform_vtx(v + k, dst + k, lit, scaleS, scaleT);
+    }
+}
+
+// Transforms a vertex its batch culling left out
+static void cull_finish(s32 slot) {
+    sVerts++;
+    xform_vtx(sCullSrc[slot], &sVtx[slot], sGeometryMode & G_LIGHTING, sTexScaleS, sTexScaleT);
+    sCullPlane[slot] = 0;
+}
+
+// Before the transform state changes: every vertex left out, transformed
+static void cull_flush(void) {
+    s32 k;
+
+    if (!sCullPending) {
+        return;
+    }
+    for (k = 0; k < 16; k++) {
+        if (sCullPlane[k] != 0) {
+            cull_finish(k);
+        }
+    }
+    sCullPending = FALSE;
+}
+
+// A triangle of slots a, b, c: TRUE if it lies beyond one side with its batches (drop it);
+// otherwise its corners are all transformed
+static inline s32 cull_tri(s32 a, s32 b, s32 c) {
+    const u32 pa = sCullPlane[a], pb = sCullPlane[b], pc = sCullPlane[c];
+
+    if ((pa | pb | pc) == 0) {
+        return FALSE;
+    }
+    if (pa != 0 && pa == pb && pa == pc) {
+        return TRUE;
+    }
+    if (pa != 0) cull_finish(a);
+    if (pb != 0) cull_finish(b);
+    if (pc != 0) cull_finish(c);
+    return FALSE;
 }
 
 // Clip coordinates to screen. cw must be near NEAR_CW or more for the quotient to fit.
@@ -505,7 +700,7 @@ static s32 tex_repeat(const struct TexInfo *ti, struct TexInfo *out) {
 // texture's colors under their corners (times the vertex colors): a simpler texture, but
 // no stretched spikes. Untextured triangles go the same way with just their vertex colors.
 
-#define AVG_CACHE_SIZE 32
+#define AVG_CACHE_SIZE 512 // a frame binds ~200 textures: fewer entries kept evicting each other
 
 struct AvgEntry {
     const void *tex;
@@ -518,7 +713,7 @@ struct AvgCache {
     struct AvgEntry e[AVG_CACHE_SIZE];
 };
 
-static struct AvgCache sAvgCache[2];
+static struct AvgCache sAvgCache[2] SAT_LWRAM;
 
 // Texel (s, t), clamped or wrapped as the tile says, as 0xRRGGBB; FALSE if it is transparent
 static s32 tex_sample(const struct TexInfo *ti, s32 s, s32 t, u32 *rgb) {
@@ -596,7 +791,8 @@ static s32 tex_sample(const struct TexInfo *ti, s32 s, s32 t, u32 *rgb) {
 // Average color of a whole texture as 0xRRGGBB (from every fourth texel each way), cached:
 // a one-texel mipmap for triangles far away. FALSE if the texture is all transparent.
 static s32 tex_average(struct AvgCache *cache, const struct TexInfo *ti, u32 *rgb) {
-    struct AvgEntry *e = &cache->e[((uintptr_t) ti->tex >> 3) & (AVG_CACHE_SIZE - 1)];
+    const uintptr_t a = (uintptr_t) ti->tex;
+    struct AvgEntry *e = &cache->e[((a >> 3) ^ (a >> 12)) & (AVG_CACHE_SIZE - 1)];
     const s32 step_t = ti->h >= 8 ? 4 : 1;
     u32 r = 0, g = 0, b = 0, n = 0, c;
     s32 s, t;
@@ -712,7 +908,7 @@ static s32 simple_poly(struct AvgCache *cache, const struct TexInfo *ti, s32 far
             DEPTH_COLOR(p) = (mulhi(v0->cw + v1->cw + v2->cw, 5592405) << 16) | base;
         }
     }
-    p->tex = NULL;
+    p->tex = xlu ? SAT_TEX_UNTEXTURED_XLU : NULL;
     p->tfmt = SAT_TEX_NONE | xlu;
     return TRUE;
 }
@@ -917,7 +1113,7 @@ static inline s32 on_tile_line(s32 a, s32 b, s32 size, s32 recip, s32 tol) {
 // texel truncation makes 0..30: two texels short of the tile line, and they lost their tile for
 // a dark triangle in the average color. Where the two texels along every edge are transparent,
 // a tile may hang out by two: all it shows past the triangle is see-through. Slave only (tile_plan()).
-#define RIM_BITS 6
+#define RIM_BITS 8
 #define RIM_CACHE_SIZE (1 << RIM_BITS)
 
 struct RimEntry {
@@ -1275,7 +1471,11 @@ static s32 tile_emit(struct TileCtx *ctx, const struct TexInfo *ti, const struct
     // A cut-out is cut out instead unless it covers half (two triangles mapping the whole texture
     // each do): where a tile is left out the simple polygon is the texture average, which for
     // Lakitu's eyes (white, black outline, transparent around) was a dark gray patch
-    if ((ti->cutout || ti->over_shade) ? (u32) n.det < (u32) (drawn * ti->w * ti->h)
+    // In screen space the quad's other triangle leaves the tile to this one (drawn == 0 above),
+    // so a cut-out here must take it: HUD quads map texels 0..31 of 32 (the power meter's halves
+    // and wedges), a hair under half, and lost the other triangle's half.
+    if ((ti->cutout || ti->over_shade) ? (ti->ortho ? (u32) n.det * 8 < 7 * (u32) (drawn * ti->w * ti->h)
+                                                    : (u32) n.det < (u32) (drawn * ti->w * ti->h))
                                           : (u32) n.det * 20 < 6 * (u32) (drawn * ti->w * ti->h)) { // det / 2 < 0.15 * drawn tiles
         return FALSE;
     }
@@ -1423,6 +1623,15 @@ static s32 crop_emit(struct TileCtx *ctx, const struct TexInfo *ti, const struct
             return FALSE;
         }
     }
+    // The box ends on the tile's last texel: one on the next tile's edge (s = 32 of a texture 32
+    // wide, the power meter's right half) wrapped round to column 0, a line down the meter
+    {
+        const s32 send = tile_index(smin, ti->w, ti->recip_s) * ti->w + ti->w - 1;
+        const s32 tend = tile_index(tmin, ti->h, ti->recip_t) * ti->h + ti->h - 1;
+
+        smax = smax > send ? send : smax;
+        tmax = tmax > tend ? tend : tmax;
+    }
     // The VDP1 wants widths in multiples of 8
     cw = (smax - smin + 8) & ~7;
     ch = tmax - tmin + 1;
@@ -1550,18 +1759,46 @@ static void split_tri(const struct XVtx *v0, const struct XVtx *v1, const struct
 }
 
 #define MAX_SPLIT_DEPTH 3
+// Big flat polygons are split for sorting (draw_untextured()): each level is 4 times the
+// polygons. Compromise for frame rate: fewer levels.
+#define MAX_SIMPLE_SPLIT_DEPTH 1
 
 // A front-facing textured triangle; nbr, interior: see tile_plan()
+// A lit model's small texture (32 x 32 at most: not the doors' 32 x 64) clamped both ways is a
+// face (Peach's, Toad's: eyes and mouth on a small texture stretched at the edges): it keeps its texels, the average color would wipe the
+// eyes out. SAT_LOWTEX makes everything else in perspective its average color.
+// Only in characters' models (the actors' block of the cart, sm64sat.x; Mario's group and the
+// shared objects left out: his eyes are drawn their own way, and the star doors' signs cost 2 ms
+// textured): level geometry with
+// such textures (the castle's ornaments) stays in the average color, and compiled.
+extern u8 __cart_actors_start[], __cart_actors_end[];
+static uintptr_t sTopDl; // the display list the master list called last
+static inline s32 keep_face_texture(void) {
+    return sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING) && sTexInfo.w * sTexInfo.h <= 32 * 32
+           && sTopDl >= (uintptr_t) __cart_actors_start && sTopDl < (uintptr_t) __cart_actors_end;
+}
+
 static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
                           const struct XVtx *const *nbr, u32 interior, s32 screen2, s32 depth) {
     struct TilePlan pl;
-    const s32 plan = tile_plan(&sTexInfo, v0, v1, v2, nbr, interior, screen2, &pl);
     struct TexInfo rep;
     const struct TexInfo *ti = &sTexInfo; // what the tiles use
 
     if (sPolyCount >= SAT_MAX_POLYS) {
         return;
     }
+#if SAT_LOWTEX
+    if (!sOrtho && !sTexInfo.cutout && !sTexInfo.over_shade && !sTexInfo.rim_clear && !keep_face_texture()) {
+        if (screen2 > SPLIT_SIMPLE_AREA2 && depth < MAX_SIMPLE_SPLIT_DEPTH) {
+            split_tri(v0, v1, v2, ALL_EDGES, screen2, depth + 1);
+        } else if (simple_poly(&sAvgCache[CTX_SLAVE], &sTexInfo, TRUE, v0, v1, v2, &sPolys[sPolyCount])) {
+            sPolyCount++;
+        }
+        return;
+    }
+#endif
+    const s32 plan = tile_plan(&sTexInfo, v0, v1, v2, nbr, interior, screen2, &pl);
+
     if (plan == PLAN_SPLIT && depth < MAX_SPLIT_DEPTH) {
         split_tri(v0, v1, v2, pl.interior, screen2, depth + 1);
         return;
@@ -1645,7 +1882,7 @@ static void draw_untextured(const struct TexInfo *ti, const struct XVtx *v0, con
     if (sPolyCount >= SAT_MAX_POLYS) {
         return;
     }
-    if (screen2 > SPLIT_SIMPLE_AREA2 && depth < MAX_SPLIT_DEPTH) {
+    if (screen2 > SPLIT_SIMPLE_AREA2 && depth < MAX_SIMPLE_SPLIT_DEPTH) {
         struct XVtx m01, m12, m20;
 
         midpoint(v0, v1, &m01);
@@ -1852,6 +2089,129 @@ static inline void mirror_shift(struct XVtx *v) {
 }
 
 // nbr, interior: as for tile_plan()
+#if SAT_LOWTEX
+// A triangle whose texture clamps both ways (trees, signs: a cut-out image on a bigger
+// triangle): the whole texture as one sprite, its corners where the triangle's mapping puts
+// them. The mapping is affine in clip space, so the corners are exact; what the N64 would cut
+// at the triangle's edges is left to the texture's transparent texels. FALSE if it cannot be.
+static s32 clamp_sprite(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2) {
+    const s32 ds1 = v1->s - v0->s, dt1 = v1->t - v0->t, ds2 = v2->s - v0->s, dt2 = v2->t - v0->t;
+    const s32 det = ds1 * dt2 - ds2 * dt1;
+    const s32 w = sTexInfo.w, h = sTexInfo.h;
+    static const u8 sCorner[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    struct SatPoly *p;
+    u32 nearest = 0xFFFFFFFF;
+    s32 k;
+
+    if (det == 0 || sPolyCount >= SAT_MAX_POLYS || w > 255 || h > 255 || (w & 7) != 0) {
+        return FALSE;
+    }
+    // One color for all three, or the general path (shaded across)
+    if (iabs(v1->r - v0->r) > 4 || iabs(v1->g - v0->g) > 4 || iabs(v1->b - v0->b) > 4 || iabs(v2->r - v0->r) > 4
+        || iabs(v2->g - v0->g) > 4 || iabs(v2->b - v0->b) > 4) {
+        return FALSE;
+    }
+    p = &sPolys[sPolyCount];
+    for (k = 0; k < 4; k++) {
+        const s32 S = sCorner[k][0] ? w : 0, T = sCorner[k][1] ? h : 0;
+        // Barycentric weights of the corner, times det
+        const s32 na = (S - v0->s) * dt2 - (T - v0->t) * ds2;
+        const s32 nb = ds1 * (T - v0->t) - dt1 * (S - v0->s);
+        const s64 ncx = (s64) na * (v1->cx - v0->cx) + (s64) nb * (v2->cx - v0->cx);
+        const s64 ncy = (s64) na * (v1->cy - v0->cy) + (s64) nb * (v2->cy - v0->cy);
+        const s64 ncw = (s64) na * (v1->cw - v0->cw) + (s64) nb * (v2->cw - v0->cw);
+        const s32 cx = v0->cx + hw_div64((s32) (ncx >> 32), (u32) ncx, det);
+        const s32 cy = v0->cy + hw_div64((s32) (ncy >> 32), (u32) ncy, det);
+        const s32 cw = v0->cw + hw_div64((s32) (ncw >> 32), (u32) ncw, det);
+        s32 x, y;
+
+        if (cw < NEAR_CW || cx > GUARD * cw || cx < -GUARD * cw || cy > GUARD * cw || cy < -GUARD * cw) {
+            return FALSE;
+        }
+        project(cx, cy, cw, &x, &y);
+        p->xy[k] = (x << 16) | (y & 0xFFFF);
+        if ((u32) cw < nearest) {
+            nearest = cw;
+        }
+    }
+    {
+        const u32 sh = (v0->r >= 0xF0 && v0->g >= 0xF0 && v0->b >= 0xF0) ? SAT_SHADE_NEUTRAL : shade_entry(v0->r, v0->g, v0->b);
+
+        SHADE_PAIR(p, 0) = (sh << 16) | sh;
+        SHADE_PAIR(p, 2) = (sh << 16) | sh;
+    }
+    DEPTH_COLOR(p) = ((nearest >> 8) << 16) | 0x8000;
+    p->tex = sTexInfo.tex;
+    TEX_SIZE(p) = ((u32) w << 16) | (u32) h;
+    p->tfmt = sTexInfo.fmt & ~SAT_TEX_CROP;
+    p->crop[0] = w >> 3;
+    p->crop[1] = h;
+    p->tint = sTexInfo.tint;
+    // A quad's other triangle made the same sprite just before: once is enough
+    if (sPolyCount > 0) {
+        const struct SatPoly *q = &sPolys[sPolyCount - 1];
+
+        if (q->tex == p->tex && q->xy[0] == p->xy[0] && q->xy[1] == p->xy[1] && q->xy[2] == p->xy[2] && q->xy[3] == p->xy[3]) {
+            return TRUE;
+        }
+    }
+    sPolyCount++;
+    return TRUE;
+}
+#endif
+
+#if SAT_LOWTEX
+// Compromise: the round shadow (dl_shadow_9_verts: a 3 x 3 grid of vertices, 8 triangles of a
+// mirrored quarter circle, each cut out on its own: 2.3 ms of the slave for Mario's) as one
+// sprite of the mirrored copy, placed by three grid corners. It no longer bends over uneven
+// ground. FALSE if it cannot be (then the display list is interpreted as usual).
+extern const Gfx dl_shadow_9_verts[];
+static s32 shadow_sprite(void) {
+    const s32 first = sPolyCount;
+    struct XVtx c[3];
+    s32 k;
+
+    if (sOrtho || !sTextureOn || !sCombineTexel || sTexInfo.tex == NULL || sTexInfo.over_shade) {
+        return FALSE;
+    }
+    if (sTileMirror && !sMirrorDone) {
+        mirror_apply();
+    }
+    if (sTileMirror && !sMirrorActive) {
+        return FALSE;
+    }
+    c[0] = sVtx[0];
+    c[1] = sVtx[2];
+    c[2] = sVtx[8];
+    if (sMirrorActive) {
+        for (k = 0; k < 3; k++) {
+            mirror_shift(&c[k]);
+        }
+    }
+    if (!clamp_sprite(&c[0], &c[1], &c[2])) {
+        return FALSE;
+    }
+    sTris += 8;
+    sPerspDrawn = TRUE;
+    // A decal: a bit nearer than the ground under it (see flush_tris())
+    for (k = first; k < sPolyCount; k++) {
+        const u32 depth = sPolys[k].depth;
+
+        sPolys[k].depth = depth > DECAL_BIAS ? depth - DECAL_BIAS : 1;
+    }
+    return TRUE;
+}
+#endif
+
+// The whole triangle on one side outside the screen (projected vertices only): the VDP1 would
+// clip all of it away. The guard band lets such triangles through to this point.
+static inline s32 off_screen(const struct XVtx *a, const struct XVtx *b, const struct XVtx *c) {
+    const s32 w = SCREEN_HALF_W, h = SCREEN_HALF_W * 3 / 4;
+
+    return (a->x < -w && b->x < -w && c->x < -w) || (a->x > w && b->x > w && c->x > w)
+           || (a->y < -h && b->y < -h && c->y < -h) || (a->y > h && b->y > h && c->y > h);
+}
+
 static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
                      const struct XVtx *const *nbr, u32 interior) {
     s32 cross;
@@ -1864,6 +2224,10 @@ static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct 
     // Screen coordinates stay inside the guard band, so 16-bit multiplies are enough.
     cross = (s16) (v1->x - v0->x) * (s16) (v2->y - v0->y) - (s16) (v1->y - v0->y) * (s16) (v2->x - v0->x);
     if (cross >= 0 && (sGeometryMode & G_CULL_BACK)) {
+        sCulled++;
+        return;
+    }
+    if (!sOrtho && off_screen(v0, v1, v2)) {
         sCulled++;
         return;
     }
@@ -1908,7 +2272,10 @@ static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct 
             }
         }
 
-        if (sTexInfo.clamp && needs_clamp(v0, v1, v2)) {
+        if (SAT_LOWTEX && !sOrtho && sTexInfo.clamp == (CLAMP_S | CLAMP_T) && !sMirrorActive && !sTexInfo.over_shade
+            && !sTexInfo.rep && (sTexInfo.cutout || !keep_face_texture()) && clamp_sprite(v0, v1, v2)) {
+            // one sprite
+        } else if (sTexInfo.clamp && needs_clamp(v0, v1, v2)) {
             draw_clamped(v0, v1, v2);
         } else {
             // Orthographic quads (text, menus) map their textures edge to edge: tiles may fill them
@@ -2313,7 +2680,257 @@ static void mark_screen_space(s32 first, s32 solid) {
     for (k = first; k < sPolyCount; k++) {
         sPolys[k].depth = depth;
         sPolys[k].tfmt &= keep;
+        if (solid && sPolys[k].tex == SAT_TEX_UNTEXTURED_XLU) {
+            sPolys[k].tex = NULL;
+        }
     }
+}
+
+#if SAT_LOWTEX
+#include "gfx_native.inc"
+
+// The batch's triangles in one tight loop, when none of them needs more than a Gouraud polygon
+// in the texture's average color (what draw_textured() does with SAT_LOWTEX, without the
+// neighbours, plans and checks): FALSE if the batch must take the general path.
+static s32 fast_batch(void) {
+    const s32 textured = sTextureOn && sCombineTexel && sTexInfo.tex != NULL;
+    u32 c = 0xFFFFFF, xlu, depth_mode, tfmt;
+    s32 k;
+
+    if (sOrtho) {
+        return FALSE;
+    }
+    if (textured) {
+        // Compromise: a cut-out that repeats (fences, grates) is a flat polygon in the average
+        // color of its opaque texels. Clamped ones stay sprites (trees: clamp_sprite()).
+        if ((sTexInfo.cutout && sTexInfo.clamp == (CLAMP_S | CLAMP_T)) || sTexInfo.over_shade || sTileMirror || sTexInfo.w == 0 || sTexInfo.h == 0
+            || keep_face_texture()) {
+            return FALSE;
+        }
+        sTexInfo.rim_clear = sTexInfo.cutout ? FALSE : tex_rim_clear(&sTexInfo);
+        if (sTexInfo.rim_clear) {
+            return FALSE;
+        }
+        if (!tex_average(&sAvgCache[CTX_SLAVE], &sTexInfo, &c)) {
+            sTris += sBatchCount;
+            return TRUE; // all transparent: nothing to draw
+        }
+        xlu = sTexInfo.fmt & SAT_TEX_XLU;
+    } else {
+        if (sShadeSrc != 0) {
+            return FALSE;
+        }
+        xlu = sXlu;
+    }
+    depth_mode = sTexInfo.depth_mode;
+    tfmt = SAT_TEX_NONE | xlu;
+    if (sCapActive) {
+        cap_tris(textured, c >> 16, (c >> 8) & 0xFF, c & 0xFF, xlu, depth_mode);
+    }
+    {
+        const u32 cr = c >> 16, cg = (c >> 8) & 0xFF, cb = c & 0xFF;
+        const u32 cull = sGeometryMode & G_CULL_BACK;
+
+        for (k = 0; k < sBatchCount; k++) {
+            const u8 *t = sBatch[k];
+            const struct XVtx *v[3];
+            s32 cross, j;
+            u32 rgb5[3][3], avg[3] = { 0, 0, 0 };
+            struct SatPoly *p;
+
+            if (cull_tri(t[0], t[1], t[2])) {
+                sTris++;
+                continue;
+            }
+            v[0] = &sVtx[t[0]];
+            v[1] = &sVtx[t[1]];
+            v[2] = &sVtx[t[2]];
+            if (v[0]->out | v[1]->out | v[2]->out) {
+                cmd_tri(v[0], v[1], v[2], NULL); // clipped: the general path
+                continue;
+            }
+            sTris++;
+            cross = (s16) (v[1]->x - v[0]->x) * (s16) (v[2]->y - v[0]->y)
+                    - (s16) (v[1]->y - v[0]->y) * (s16) (v[2]->x - v[0]->x);
+            if ((cross >= 0 && cull) || off_screen(v[0], v[1], v[2])) {
+                sCulled++;
+                continue;
+            }
+            if (iabs(cross) > SPLIT_SIMPLE_AREA2) {
+                draw_tri(v[0], v[1], v[2], NULL, ALL_EDGES); // big: split for sorting
+                continue;
+            }
+            if (sPolyCount >= SAT_MAX_POLYS) {
+                return TRUE;
+            }
+            for (j = 0; j < 3; j++) {
+                const u32 r = textured ? MODULATE(cr, v[j]->r) : v[j]->r;
+                const u32 g = textured ? MODULATE(cg, v[j]->g) : v[j]->g;
+                const u32 b = textured ? MODULATE(cb, v[j]->b) : v[j]->b;
+
+                avg[0] += r;
+                avg[1] += g;
+                avg[2] += b;
+                rgb5[j][0] = r >> 3;
+                rgb5[j][1] = g >> 3;
+                rgb5[j][2] = b >> 3;
+            }
+            for (j = 0; j < 3; j++) {
+                avg[j] = ((avg[j] * 21846) >> 16) >> 3;
+            }
+            p = &sPolys[sPolyCount++];
+            {
+                u32 sh[3];
+
+                for (j = 0; j < 3; j++) {
+                    s32 r = (s32) rgb5[j][0] - (s32) avg[0] + 16, g = (s32) rgb5[j][1] - (s32) avg[1] + 16,
+                        b = (s32) rgb5[j][2] - (s32) avg[2] + 16;
+
+                    r = r < 0 ? 0 : (r > 31 ? 31 : r);
+                    g = g < 0 ? 0 : (g > 31 ? 31 : g);
+                    b = b < 0 ? 0 : (b > 31 ? 31 : b);
+                    sh[j] = 0x8000 | (b << 10) | (g << 5) | r;
+                }
+                SHADE_PAIR(p, 0) = (sh[0] << 16) | sh[1];
+                SHADE_PAIR(p, 2) = (sh[2] << 16) | sh[2];
+            }
+            p->xy[0] = XY(v[0]);
+            p->xy[1] = XY(v[1]);
+            p->xy[2] = p->xy[3] = XY(v[2]);
+            {
+                const u32 base = 0x8000 | (avg[2] << 10) | (avg[1] << 5) | avg[0];
+                u32 d;
+
+                if (depth_mode == DEPTH_NEAREST) {
+                    d = MIN(v[0]->cw, MIN(v[1]->cw, v[2]->cw)) >> 8;
+                } else if (depth_mode == DEPTH_FARTHEST) {
+                    d = MAX(v[0]->cw, MAX(v[1]->cw, v[2]->cw)) >> 8;
+                } else {
+                    d = mulhi(v[0]->cw + v[1]->cw + v[2]->cw, 5592405);
+                }
+                DEPTH_COLOR(p) = (d << 16) | base;
+            }
+            p->tex = (tfmt & SAT_TEX_XLU) ? SAT_TEX_UNTEXTURED_XLU : NULL;
+            p->tfmt = tfmt;
+        }
+    }
+    return TRUE;
+}
+#endif
+
+// Screen space (the sky, the HUD, dialog text): two triangles that together map a whole
+// texture, corner to corner, are one sprite. The general path tiled each triangle on its own
+// (the sky took 3.7 ms of the slave for its nine tiles).
+// The texture corner a vertex sits on: 0 (0,0), 1 (w,0), 2 (w,h), 3 (0,h); -1 if none
+static inline s32 tex_corner(const struct XVtx *v, s32 w, s32 h) {
+    const s32 right = v->s >= w - 1 && v->s <= w + 1, bottom = v->t >= h - 1 && v->t <= h + 1;
+
+    if (!right && iabs(v->s) > 1) {
+        return -1;
+    }
+    if (!bottom && iabs(v->t) > 1) {
+        return -1;
+    }
+    return bottom ? (right ? 2 : 3) : (right ? 1 : 0);
+}
+
+// The quad of batch triangles k and k + 1 by texture corner, FALSE if they are not one
+static s32 ortho_quad(s32 k, const struct XVtx **c) {
+    const u8 *a = sBatch[k], *b = sBatch[k + 1];
+    u32 seen = 0, idx[4];
+    s32 n = 0, j, shared = 0;
+
+    for (j = 0; j < 3; j++) {
+        idx[n++] = a[j];
+    }
+    for (j = 0; j < 3; j++) {
+        if (b[j] == a[0] || b[j] == a[1] || b[j] == a[2]) {
+            shared++;
+        } else {
+            idx[3] = b[j];
+        }
+    }
+    if (shared != 2) {
+        return FALSE;
+    }
+    for (j = 0; j < 4; j++) {
+        const struct XVtx *v = &sVtx[idx[j]];
+        const s32 corner = tex_corner(v, sTexInfo.w, sTexInfo.h);
+
+        if (corner < 0 || (seen & (1u << corner)) || v->out != 0) {
+            return FALSE;
+        }
+        seen |= 1u << corner;
+        c[corner] = v;
+    }
+    return TRUE;
+}
+
+static s32 ortho_quads(void) {
+    const struct XVtx *c[4];
+    const s32 smooth = (sGeometryMode & G_SHADING_SMOOTH) != 0;
+    s32 k, j;
+
+    if (!(sTextureOn && sCombineTexel && sTexInfo.tex != NULL) || sTileMirror || sTexInfo.over_shade
+        || (sBatchCount & 1) || sTexInfo.w == 0 || sTexInfo.h == 0 || (sTexInfo.w & 7) != 0 || sTexInfo.w > 255
+        || sTexInfo.h > 255 || sPolyCount + (sBatchCount >> 1) > SAT_MAX_POLYS) {
+        return FALSE;
+    }
+    for (k = 0; k < sBatchCount; k += 2) {
+        if (!ortho_quad(k, c)) {
+            return FALSE;
+        }
+    }
+    for (k = 0; k < sBatchCount; k += 2) {
+        const struct XVtx *const *t = (const struct XVtx *const *) c;
+        const struct XVtx *v0 = &sVtx[sBatch[k][0]], *v1 = &sVtx[sBatch[k][1]], *v2 = &sVtx[sBatch[k][2]];
+        const s32 cross = (s16) (v1->x - v0->x) * (s16) (v2->y - v0->y) - (s16) (v1->y - v0->y) * (s16) (v2->x - v0->x);
+        struct SatPoly *p;
+        s32 cx, cy;
+        u16 sh[4];
+
+        ortho_quad(k, c);
+        sTris += 2;
+        if (cross >= 0 && (sGeometryMode & G_CULL_BACK)) {
+            sCulled += 2;
+            continue;
+        }
+        // The scissor box: small quads (text glyphs, see draw_tri()) by their center, big ones
+        // (sky tiles reaching past the screen edge) only when wholly outside
+        {
+            const s32 x0 = MIN(MIN(t[0]->x, t[1]->x), MIN(t[2]->x, t[3]->x)), x1 = MAX(MAX(t[0]->x, t[1]->x), MAX(t[2]->x, t[3]->x));
+            const s32 y0 = MIN(MIN(t[0]->y, t[1]->y), MIN(t[2]->y, t[3]->y)), y1 = MAX(MAX(t[0]->y, t[1]->y), MAX(t[2]->y, t[3]->y));
+
+            cx = (x0 + x1) >> 1;
+            cy = (y0 + y1) >> 1;
+            if (x1 < sScissor[0] || x0 >= sScissor[2] || y1 < sScissor[1] || y0 >= sScissor[3]) {
+                continue;
+            }
+            if (x1 - x0 <= 32 && y1 - y0 <= 32
+                && (cx < sScissor[0] || cx >= sScissor[2] || cy < sScissor[1] || cy >= sScissor[3])) {
+                continue;
+            }
+        }
+        for (j = 0; j < 4; j++) {
+            const struct XVtx *v = smooth ? t[j] : v0;
+
+            sh[j] = (v->r & v->g & v->b) == 255 ? SAT_SHADE_NEUTRAL : shade_entry(v->r, v->g, v->b);
+        }
+        p = &sPolys[sPolyCount++];
+        for (j = 0; j < 4; j++) {
+            p->xy[j] = XY(t[j]);
+        }
+        SHADE_PAIR(p, 0) = ((u32) sh[0] << 16) | sh[1];
+        SHADE_PAIR(p, 2) = ((u32) sh[2] << 16) | sh[3];
+        DEPTH_COLOR(p) = 0x8000;
+        p->tex = sTexInfo.tex;
+        TEX_SIZE(p) = ((u32) sTexInfo.w << 16) | sTexInfo.h;
+        p->tfmt = sTexInfo.fmt & ~SAT_TEX_CROP;
+        p->crop[0] = sTexInfo.w >> 3;
+        p->crop[1] = sTexInfo.h;
+        p->tint = sTexInfo.tint;
+    }
+    return TRUE;
 }
 
 static void flush_tris(void) {
@@ -2323,6 +2940,35 @@ static void flush_tris(void) {
     s32 k;
     const s32 first = sPolyCount;
 
+#if SAT_LOWTEX
+    if (fast_batch()) {
+        sBatchCount = 0;
+        // Decals sort a bit nearer, as below
+        if ((sOtherModeL & ZMODE_DEC) == ZMODE_DEC && sTextureOn) {
+            sPerspDrawn = TRUE;
+            for (k = first; k < sPolyCount; k++) {
+                const u32 depth = sPolys[k].depth;
+
+                sPolys[k].depth = depth > DECAL_BIAS ? depth - DECAL_BIAS : 1;
+            }
+        }
+        sPerspDrawn = TRUE;
+        return;
+    }
+    if (sOrtho && !sCapActive && ortho_quads()) {
+        sBatchCount = 0;
+        mark_screen_space(first, sSolid);
+        return;
+    }
+#endif
+    // Neighbours and tiles read any vertex of the batch: none may be left out
+    cull_flush();
+#if SAT_LOWTEX
+    if (sCapActive && !sCapFail && !cap_sprites()) {
+        gSatNatStats[5] = 3 + (sOrtho ? 10 : 0) + (sTexInfo.cutout ? 20 : 0) + (sTexInfo.over_shade ? 40 : 0) + (sShadeSrc ? 80 : 0);
+        sCapFail = TRUE; // more than flat polygons and sprites: stays interpreted
+    }
+#endif
     for (k = 0; k < (s32) (sizeof(sVtx) / sizeof(sVtx[0])); k++) {
         uses[k] = 0;
     }
@@ -2403,10 +3049,36 @@ static void cmd_texrect(u32 w0, u32 w1, u32 st, u32 step, s32 flip) {
     if (copy) {
         sTexInfo.fmt &= SAT_TEX_FMT;
     }
+    sTris += 2;
+#if SAT_LOWTEX
+    // The whole texture, unflipped (HUD glyphs): one sprite
+    if (!flip && !sTileMirror && sPolyCount < SAT_MAX_POLYS && sTexInfo.w <= 255 && sTexInfo.h <= 255
+        && (sTexInfo.w & 7) == 0 && iabs(v[0].s) <= 1 && iabs(v[0].t) <= 1 && iabs(v[2].s - sTexInfo.w) <= 1
+        && iabs(v[2].t - sTexInfo.h) <= 1) {
+        struct SatPoly *p = &sPolys[sPolyCount++];
+
+        for (k = 0; k < 4; k++) {
+            p->xy[k] = XY(&v[k]);
+        }
+        SHADE_PAIR(p, 0) = (SAT_SHADE_NEUTRAL << 16) | SAT_SHADE_NEUTRAL;
+        SHADE_PAIR(p, 2) = (SAT_SHADE_NEUTRAL << 16) | SAT_SHADE_NEUTRAL;
+        DEPTH_COLOR(p) = 0x8000;
+        p->tex = sTexInfo.tex;
+        TEX_SIZE(p) = ((u32) sTexInfo.w << 16) | sTexInfo.h;
+        p->tfmt = sTexInfo.fmt & ~SAT_TEX_CROP;
+        p->crop[0] = sTexInfo.w >> 3;
+        p->crop[1] = sTexInfo.h;
+        p->tint = sTexInfo.tint;
+        sOrtho = TRUE;
+        mark_screen_space(first, sSolid || copy);
+        sTexInfo = saved;
+        sOrtho = ortho;
+        return;
+    }
+#endif
     sGeometryMode &= ~G_CULL_BOTH;
     sOrtho = sTextureOn = sCombineTexel = TRUE;
     sTexInfo.ortho = TRUE;
-    sTris += 2;
     draw_tri(&v[0], &v[1], &v[2], NULL, ALL_EDGES);
     draw_tri(&v[0], &v[2], &v[3], NULL, ALL_EDGES);
     mark_screen_space(first, sSolid || copy);
@@ -2421,7 +3093,7 @@ static void cmd_texrect(u32 w0, u32 w1, u32 st, u32 step, s32 flip) {
 
 // Time per command class. The timer is only read when the class changes (vertex and
 // triangle commands come in runs), so profiling costs next to nothing.
-enum { PROF_VTX, PROF_TRI, PROF_MTX, PROF_OTHER };
+enum { PROF_VTX, PROF_TRI, PROF_MTX, PROF_OTHER, PROF_NAT };
 
 static u32 sProfClass;
 static u16 sProfLast;
@@ -2498,6 +3170,13 @@ static void run_dl(const Gfx *dl) {
         }
         if (op == (u8) G_MTX) {
             PROF(PROF_MTX);
+            cull_flush();
+#if SAT_LOWTEX
+            if (sCapActive) {
+                gSatNatStats[5] = 4;
+                sCapFail = TRUE;
+            }
+#endif
             cmd_mtx((w0 >> 16) & 0xFF, (const Mtx *) w1);
             dl++;
             continue;
@@ -2505,24 +3184,93 @@ static void run_dl(const Gfx *dl) {
         PROF(PROF_OTHER);
         switch (op) {
             case (u8) G_POPMTX:
+                cull_flush();
+#if SAT_LOWTEX
+                if (sCapActive) {
+                    sCapFail = TRUE;
+                }
+#endif
                 if (sMvTop > 0) {
                     sMvTop--;
                     sMvpDirty = sLightDirty = TRUE;
                 }
                 break;
             case (u8) G_DL:
+                if (sp == 0) {
+                    sTopDl = w1;
+                }
+#if SAT_LOWTEX
+                if ((const Gfx *) w1 == dl_shadow_9_verts && !sCapActive && shadow_sprite()) {
+                    dl++;
+                    continue;
+                }
+                // Called from the master list: a static mesh, compiled or to be captured
+                if (sp == 0 && ((w0 >> 16) & 0xFF) == G_DL_PUSH) {
+                    s32 i;
+                    const u16 now = sat_ticks();
+
+                    if (sDlStat >= 0) {
+                        gSatDlStats[sDlStat][2] += (u16) (now - sDlStatT0);
+                    }
+                    sDlStatT0 = now;
+
+                    for (i = 0; i < DL_STATS && gSatDlStats[i][0] != 0 && gSatDlStats[i][0] != w1; i++) {
+                    }
+                    sDlStat = i < DL_STATS ? i : -1;
+                    if (i < DL_STATS) {
+                        gSatDlStats[i][0] = w1;
+                    }
+                }
+                // (sOrtho is only brought up to date with the matrices when they are used)
+                if (SAT_NATIVE && sp == 0 && sMvpDirty && ((w0 >> 16) & 0xFF) == G_DL_PUSH) {
+                    update_mvp();
+                }
+                if (SAT_NATIVE && sp == 0 && nat_init() && !sCapActive && !sOrtho && ((w0 >> 16) & 0xFF) == G_DL_PUSH && w1 >= CART_START
+                    && w1 < CART_END) {
+                    struct NatMesh *m = nat_find((const Gfx *) w1, sOtherModeL, TRUE);
+
+                    if (m != NULL && m->state == 1) {
+                        PROF(PROF_NAT);
+                        nat_draw(m);
+                        dl++;
+                        continue;
+                    }
+                    if (m != NULL && m->state == -1 && m->nchunks == 0) {
+                        // First time seen: capture it while it is interpreted
+                        m->nchunks = 1; // tried
+                        cap_start(m, 1);
+                    }
+                }
+#endif
                 if (((w0 >> 16) & 0xFF) == G_DL_PUSH && sp < MAX_DL_DEPTH) {
                     stack[sp++] = dl + 1;
                 }
                 dl = (const Gfx *) w1;
                 continue;
             case (u8) G_ENDDL:
+#if SAT_LOWTEX
+                if (sCapActive && sp == sCapDepth) {
+                    cap_finish();
+                }
+#endif
                 dl = sp > 0 ? stack[--sp] : NULL;
                 continue;
             case (u8) G_SETGEOMETRYMODE:
+                cull_flush();
+#if SAT_LOWTEX
+                if (w1 & G_CULL_BACK) {
+                    sCapCullSet = TRUE;
+                }
+#endif
                 sGeometryMode |= w1;
                 break;
             case (u8) G_CLEARGEOMETRYMODE:
+                cull_flush();
+#if SAT_LOWTEX
+                if (w1 & G_CULL_BACK) {
+                    sCapCullSet = TRUE;
+                }
+#endif
                 sGeometryMode &= ~w1;
                 break;
             case (u8) G_SETSCISSOR:
@@ -2534,6 +3282,11 @@ static void run_dl(const Gfx *dl) {
                 break;
             case (u8) G_TEXRECT:
             case (u8) G_TEXRECTFLIP:
+#if SAT_LOWTEX
+                if (sCapActive) {
+                    sCapFail = TRUE;
+                }
+#endif
                 // Two more words follow: s, t and the steps (G_RDPHALF_2, G_RDPHALF_CONT)
                 cmd_texrect(w0, w1, dl[1].words.w1, dl[2].words.w1, op == (u8) G_TEXRECTFLIP);
                 dl += 3;
@@ -2628,6 +3381,10 @@ static void run_dl(const Gfx *dl) {
                 update_flags();
                 break;
             case (u8) G_MOVEMEM: {
+                cull_flush();
+#if SAT_LOWTEX
+                sCapLights = TRUE;
+#endif
                 const Light_t *l = (const Light_t *) w1;
                 switch ((w0 >> 16) & 0xFF) {
                     case G_MV_L0:
@@ -2653,6 +3410,9 @@ static void run_dl(const Gfx *dl) {
                 // with SETTIMG + LOADBLOCK, so the texture is whatever was loaded last
                 mirror_undo();
                 sTexInfo.tex = (const void *) sTimg;
+#if SAT_LOWTEX
+                sCapTexture = TRUE;
+#endif
                 break;
             case (u8) G_SETTILE:
                 if (((w1 >> 24) & 7) == G_TX_RENDERTILE) {
@@ -2673,6 +3433,7 @@ static void run_dl(const Gfx *dl) {
                 }
                 break;
             case (u8) G_TEXTURE:
+                cull_flush();
                 sTextureOn = w0 & 0xFF; // "on" flag of gSPTexture
                 sTexScaleS = (s32) (((w1 >> 16) + 1) >> 1) << 12;
                 sTexScaleT = (s32) (((w1 & 0xFFFF) + 1) >> 1) << 12;
@@ -2698,6 +3459,27 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     sPolyCount = sVerts = sNearRejects = sCoordRejects = sTris = sCulled = sTiles = 0;
     sTileMirror = 0;
     sMirrorActive = sMirrorDone = FALSE;
+#if SAT_LOWTEX
+    if (nat_init()) {
+        nat_frame_start();
+    }
+    {
+        s32 i;
+
+        for (i = 0; i < DL_STATS; i++) {
+            gSatDlStats[i][0] = gSatDlStats[i][1] = gSatDlStats[i][2] = 0;
+        }
+        sDlStat = -1;
+    }
+#endif
+    {
+        s32 k;
+
+        for (k = 0; k < 26; k++) {
+            sCullPlane[k] = 0;
+        }
+        sCullPending = FALSE;
+    }
     if (sShadeLut[255] == 0) {
         s32 c;
         for (c = 0; c < 256; c++) {

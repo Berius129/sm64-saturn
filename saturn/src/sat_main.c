@@ -73,10 +73,181 @@ static int _level; // gCurrLevelNum of the last frame
 #define SAT_WARP_FRAME 0
 #endif
 const unsigned int sat_debug_warp_frame = SAT_WARP_FRAME;
+#ifndef SAT_WARP_LEVEL
+#define SAT_WARP_LEVEL 0
+#endif
+const unsigned int sat_debug_level = SAT_WARP_LEVEL; // LEVELWARP=<level number>, with WARP=<frame>
+// Test builds (HEALTH=<0x100..0x880>): Mario's health held there, so the power meter shows
+#ifndef SAT_DEBUG_HEALTH
+#define SAT_DEBUG_HEALTH 0
+#endif
+const unsigned int sat_debug_health = SAT_DEBUG_HEALTH;
+#ifndef SAT_DLDUMP
+#define SAT_DLDUMP 0
+#endif
+#ifndef SAT_BHV_STATS
+#define SAT_BHV_STATS 0
+#endif
 
 static uint32_t _ticks_to_us(uint32_t ticks) {
     return (ticks * FRT_TICK_NS) / 1000;
 }
+
+// ---- Bench log (BENCH=<frame> builds) ----
+// The profile tables also go, as text, into the internal backup RAM, which Mednafen writes
+// to ~/.mednafen/sav/*.bkr a few seconds later: saturn/bench.sh reads them from there.
+// Backup RAM keeps one byte per odd address. The log starts past the BIOS's format header.
+#if SAT_BENCH_FRAME
+#include <stdarg.h>
+#define BLOG_SIZE 9216
+#define BLOG_BRAM ((volatile uint8_t *) 0x20180001)
+#define BLOG_OFFSET 0x2000 // bytes into the backup RAM
+static char _blog[BLOG_SIZE] SAT_LWRAM;
+static uint32_t _blog_len;
+static uint32_t _blog_keep; // boot lines, kept ahead of every report
+
+static void _blog_printf(const char *fmt, ...) {
+    va_list ap;
+
+    va_start(ap, fmt);
+    const int n = vsnprintf(_blog + _blog_len, BLOG_SIZE - 1 - _blog_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        _blog_len += n;
+        if (_blog_len > BLOG_SIZE - 1) {
+            _blog_len = BLOG_SIZE - 1;
+        }
+    }
+}
+
+static void _bram_progress(const char *msg);
+
+// Called by libyaul's exception screen (saturn/patches/libyaul-exception-stackdump.patch)
+void sat_exception_hook(const cpu_registers_t *regs) {
+    static char msg[200];
+    const uint32_t *st = (const uint32_t *) (regs->sp & ~3UL);
+    int n = snprintf(msg, sizeof(msg), "EXCEPCION pc %08lX pr %08lX sp %08lX sr %08lX crumb %s pila", regs->pc, regs->pr,
+                     regs->sp, regs->sr, sat_crumb != NULL ? sat_crumb : "?");
+
+    if ((regs->sp >> 24) == 0x06) {
+        for (int i = 0; i < 8 && n < (int) sizeof(msg) - 10; i++) {
+            n += snprintf(msg + n, sizeof(msg) - n, " %08lX", st[i]);
+        }
+    }
+    _bram_progress(msg);
+}
+
+// A 4x smaller copy of the VDP1 framebuffer (80 x 60, RGB1555, 0 = transparent) at 0x4800 of
+// the backup RAM, high byte first: bench.sh turns it into build/bench.png
+// THUMB_X=<x> THUMB_Y=<y>: instead, the 80 x 60 pixels from there at full size
+#define THUMB_OFFSET 0x4800
+#ifndef SAT_THUMB_X
+#define SAT_THUMB_X -1
+#define SAT_THUMB_Y 0
+#endif
+static void _thumb_dump(void) {
+    volatile const uint16_t *const fb = (volatile const uint16_t *) VDP1_FB(0);
+    uint32_t o = THUMB_OFFSET;
+
+    vdp1_sync_wait();
+    for (int y = 0; y < 60; y++) {
+        for (int x = 0; x < 80; x++) {
+            const uint16_t c = SAT_THUMB_X >= 0 ? fb[(SAT_THUMB_Y + y) * 512 + SAT_THUMB_X + x] : fb[(y * 4 + 1) * 512 + x * 4 + 1];
+
+            BLOG_BRAM[2 * o] = c >> 8;
+            BLOG_BRAM[2 * o + 2] = c & 0xFF;
+            o += 2;
+        }
+    }
+}
+
+static void _blog_dump(void) {
+    static const char head[] = "SATLOG1\n";
+
+    _thumb_dump();
+
+    for (uint32_t i = 0; i < sizeof(head) - 1; i++) {
+        BLOG_BRAM[2 * (BLOG_OFFSET + i)] = head[i];
+    }
+    for (uint32_t i = 0; i < _blog_len; i++) {
+        BLOG_BRAM[2 * (BLOG_OFFSET + sizeof(head) - 1 + i)] = _blog[i];
+    }
+    BLOG_BRAM[2 * (BLOG_OFFSET + sizeof(head) - 1 + _blog_len)] = 0;
+}
+#define BLOG(...) _blog_printf(__VA_ARGS__)
+
+static void _nat_line(uint32_t dl, uint32_t key, int32_t state, uint32_t nchunks) {
+    BLOG("malla %08lX clave %08lX estado %li trozos %lu\n", dl, key, state, nchunks);
+}
+
+
+// Progress line at 0x1000 of the backup RAM (read by bench.sh when the game never gets there)
+static void _bram_progress(const char *msg) {
+    volatile uint8_t *const b = BLOG_BRAM + 2 * 0x1000;
+    uint32_t i = 0;
+
+    for (; msg[i] != 0 && i < 200; i++) {
+        b[2 * i] = msg[i];
+    }
+    b[2 * i] = 0;
+}
+
+// Memory speed, once at boot: ticks for 4096 word reads (cached, sequential) and 4096 word writes
+static uint32_t _mem_ticks(volatile uint32_t *p, bool write) {
+    const uint16_t t0 = cpu_frt_count_get();
+    uint32_t sum = 0;
+
+    if (write) {
+        for (int i = 0; i < 4096; i++) {
+            p[i] = i;
+        }
+    } else {
+        for (int i = 0; i < 4096; i++) {
+            sum += p[i];
+        }
+    }
+    __asm__ volatile("" ::"r"(sum));
+    return (uint16_t) (cpu_frt_count_get() - t0);
+}
+
+static void _mem_bench(void) {
+    static uint32_t hw[4096];
+    static uint32_t lw[4096] SAT_LWRAM;
+    extern uint8_t __cart_start[];
+    volatile uint32_t *const cart = (volatile uint32_t *) (__cart_start + 0x100000);
+
+    cpu_cache_purge();
+    BLOG("mem lectura  hwram %lu lwram %lu cart %lu (ticks/4096 palabras)\n", _mem_ticks(hw, false),
+         _mem_ticks(lw, false), _mem_ticks(cart, false));
+    BLOG("mem lectura2 hwram %lu lwram %lu cart %lu (en cache)\n", _mem_ticks(hw, false), _mem_ticks(lw, false),
+         _mem_ticks(cart, false));
+    BLOG("mem escritura hwram %lu lwram %lu\n", _mem_ticks(hw, true), _mem_ticks(lw, true));
+    {
+        // Math micro-benchmark: ticks for 256 calls (1 tick = 128 cycles)
+        extern void sm64_mtxf_mul(float d[4][4], float a[4][4], float b[4][4]);
+        extern float sqrtf(float);
+        static float ma[4][4] = { { 0.8f, 0.1f, -0.58f, 0 }, { -0.2f, 0.97f, 0.1f, 0 }, { 0.56f, 0.2f, 0.8f, 0 }, { 120.5f, -33.25f, 87.0f, 1 } };
+        static float mb[4][4] = { { 0.7f, 0.0f, -0.7f, 0 }, { 0.1f, 0.99f, 0.1f, 0 }, { 0.7f, -0.1f, 0.7f, 0 }, { -1520.0f, 230.0f, -4410.0f, 1 } };
+        static float md[4][4];
+        volatile float x = 1.2345f, y = 3.75f, z = 0;
+        uint16_t t0 = cpu_frt_count_get();
+        for (int i = 0; i < 256; i++) sm64_mtxf_mul(md, ma, mb);
+        uint16_t t1 = cpu_frt_count_get();
+        for (int i = 0; i < 256; i++) z = x + y;
+        uint16_t t2 = cpu_frt_count_get();
+        for (int i = 0; i < 256; i++) z = x * y;
+        uint16_t t3 = cpu_frt_count_get();
+        for (int i = 0; i < 256; i++) z = sqrtf(y);
+        uint16_t t4 = cpu_frt_count_get();
+        BLOG("math ciclos/llamada mtxf_mul %lu add %lu mul %lu sqrt %lu\n", (uint32_t) (uint16_t) (t1 - t0) * 128 / 256,
+             (uint32_t) (uint16_t) (t2 - t1) * 128 / 256, (uint32_t) (uint16_t) (t3 - t2) * 128 / 256, (uint32_t) (uint16_t) (t4 - t3) * 128 / 256);
+        (void) z;
+    }
+    _blog_keep = _blog_len;
+}
+#else
+#define BLOG(...) ((void) 0)
+#endif
 
 // dbgio queues the text upload and its completion callback in two steps. A vblank between
 // them completes the upload without the callback, and dbgio stays "flushing" forever: the
@@ -96,6 +267,15 @@ unsigned short sat_ticks(void) {
 // Averages per frame over the report window, drawn below the frame info.
 void sat_show_profile(const char *const *names, const unsigned int *ticks, const unsigned int *calls,
                       int count, int frames) {
+#if SAT_BENCH_FRAME
+    // Only the last report before the bench frame stays in the log
+    _blog_len = _blog_keep;
+    BLOG("perfil %i frames\n", frames);
+    for (int i = 0; i < count; i++) {
+        const uint32_t us = _ticks_to_us(ticks[i] / frames);
+        BLOG("%-14s %4lu.%01lu ms %6u\n", names[i], us / 1000, (us % 1000) / 100, calls[i] / frames);
+    }
+#endif
     if (!SAT_DEBUG_TEXT && !SAT_PROFILE_TEXT) {
         return;
     }
@@ -183,11 +363,47 @@ static inline const uint32_t *_pc_table(void) {
     return t;
 }
 
-// Per function, and one more for PCs outside the table
+// PCFINE=<function> (bench.sh): that function's samples by 16-byte step too, for its hot spots
+#define PCFINE_BINS 4096
+static const uint32_t _pc_fine_range[2] = {
+#if __has_include("../build/pcprof_fine.h")
+#include "../build/pcprof_fine.h"
+#else
+    0, 0
+#endif
+};
+static uint32_t _pc_fine[PCFINE_BINS] SAT_LWRAM;
+static uint32_t _pc_cart[2]; // samples running from the cart, per CPU
+
+// Per function, and one more for PCs outside the table. _pc_own: the same, but samples in a
+// helper (soft-float, libgcc, memcpy...: _pc_leaf) count for the function that called it (PR).
 static uint32_t _pc_hist[2][PCPROF_MAXSYM + 1] SAT_LWRAM;
+static uint32_t _pc_own[2][PCPROF_MAXSYM + 1] SAT_LWRAM;
+static uint8_t _pc_leaf[PCPROF_MAXSYM + 1] SAT_LWRAM;
 static volatile uint32_t _pc_on __uncached;
 
-__attribute__((used, noinline, externally_visible)) void sat_pc_sample(uint32_t pc, uint32_t cpu) {
+static uint32_t _pc_index(const uint32_t *t, uint32_t pc) {
+    const uint32_t n = t[1] < PCPROF_MAXSYM ? t[1] : PCPROF_MAXSYM;
+    const uint32_t *const a = t + 2;
+
+    if (t[0] != PCPROF_MAGIC || n == 0 || pc < a[0]) {
+        return PCPROF_MAXSYM;
+    }
+    uint32_t lo = 0, hi = n;
+
+    while (hi - lo > 1) {
+        const uint32_t mid = (lo + hi) >> 1;
+
+        if (a[mid] <= pc) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+__attribute__((used, noinline, externally_visible)) void sat_pc_sample(uint32_t pc, uint32_t cpu, uint32_t pr) {
     volatile cpu_ioregs_t *const regs = (volatile cpu_ioregs_t *) CPU_IOREG_BASE;
     const uint16_t next = cpu_frt_count_get() + PCPROF_INTERVAL;
 
@@ -200,25 +416,33 @@ __attribute__((used, noinline, externally_visible)) void sat_pc_sample(uint32_t 
         return;
     }
     const uint32_t *const t = _pc_table();
-    const uint32_t n = t[1] < PCPROF_MAXSYM ? t[1] : PCPROF_MAXSYM;
-    const uint32_t *const a = t + 2;
-    uint32_t idx = PCPROF_MAXSYM;
+    const uint32_t idx = _pc_index(t, pc);
 
-    if (t[0] == PCPROF_MAGIC && n != 0 && pc >= a[0]) {
-        uint32_t lo = 0, hi = n;
-
-        while (hi - lo > 1) {
-            const uint32_t mid = (lo + hi) >> 1;
-
-            if (a[mid] <= pc) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        idx = lo;
-    }
     SAT_UNCACHED(&_pc_hist[cpu][0])[idx]++;
+    if (pc - 0x02400000u < 0x400000u) {
+        SAT_UNCACHED(&_pc_cart[0])[cpu]++;
+    }
+    if (pc - _pc_fine_range[0] < _pc_fine_range[1] - _pc_fine_range[0] && ((pc - _pc_fine_range[0]) >> 4) < PCFINE_BINS) {
+        SAT_UNCACHED(&_pc_fine[0])[(pc - _pc_fine_range[0]) >> 4]++;
+    }
+    SAT_UNCACHED(&_pc_own[cpu][0])[_pc_leaf[idx] ? _pc_index(t, pr) : idx]++;
+}
+
+// Helpers whose time belongs to their caller
+static bool _pc_is_leaf(const char *name) {
+    static const char *const prefixes[] = { "addsf", "subsf", "mulsf", "divsf", "negsf", "float", "fix", "unpack_f",
+                                            "pack_f", "from_fixed", "to_fixed", "memmove", "memcpy", "memset",
+                                            "udivsi", "sdivsi", "divsi", "modsi", "umodsi", "ashrsi", "ashlsi",
+                                            "lshrsi", "eqsf", "nesf", "gtsf", "gesf", "ltsf", "lesf", "unordsf",
+                                            "cmpsf", "extendsf", "truncdf", "adddf", "subdf", "muldf", "divdf",
+                                            "sat_ticks", "bzero", "sqrtf", NULL };
+
+    for (int k = 0; prefixes[k] != NULL; k++) {
+        if (strncmp(name, prefixes[k], strlen(prefixes[k])) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // SH-2 interrupts push SR, then PC: after the 11 registers saved here, PC is at 44(r15)
@@ -227,7 +451,7 @@ __attribute__((used, noinline, externally_visible)) void sat_pc_sample(uint32_t 
             "mov.l r0,@-r15\n\tmov.l r1,@-r15\n\tmov.l r2,@-r15\n\tmov.l r3,@-r15\n\t"             \
             "mov.l r4,@-r15\n\tmov.l r5,@-r15\n\tmov.l r6,@-r15\n\tmov.l r7,@-r15\n\t"             \
             "sts.l pr,@-r15\n\tsts.l mach,@-r15\n\tsts.l macl,@-r15\n\t"                           \
-            "mov.l @(44,r15),r4\n\tmov #" #cpu ",r5\n\tmov.l 1f,r0\n\tjsr @r0\n\tnop\n\t"           \
+            "mov.l @(44,r15),r4\n\tmov #" #cpu ",r5\n\tmov.l @(8,r15),r6\n\tmov.l 1f,r0\n\tjsr @r0\n\tnop\n\t"           \
             "lds.l @r15+,macl\n\tlds.l @r15+,mach\n\tlds.l @r15+,pr\n\t"                           \
             "mov.l @r15+,r7\n\tmov.l @r15+,r6\n\tmov.l @r15+,r5\n\tmov.l @r15+,r4\n\t"             \
             "mov.l @r15+,r3\n\tmov.l @r15+,r2\n\tmov.l @r15+,r1\n\tmov.l @r15+,r0\n\t"             \
@@ -251,14 +475,23 @@ static void _pc_start(bool slave) {
 
 static void _pc_frame(void) {
     if (_frame == SAT_BENCH_FRAME - PCPROF_FRAMES) {
+        const uint32_t *const t = _pc_table();
+        const uint32_t n = t[0] == PCPROF_MAGIC ? (t[1] < PCPROF_MAXSYM ? t[1] : PCPROF_MAXSYM) : 0;
+        const char *const names = (const char *) (t + 2 + n);
+
+        for (uint32_t i = 0; i <= PCPROF_MAXSYM; i++) {
+            _pc_leaf[i] = i < n && _pc_is_leaf(names + i * 24);
+        }
+        cpu_cache_purge();
         memset(SAT_UNCACHED(&_pc_hist[0][0]), 0, sizeof(_pc_hist));
+        memset(SAT_UNCACHED(&_pc_own[0][0]), 0, sizeof(_pc_own));
         _pc_on = 1;
     }
 }
 
 // The hottest functions of both CPUs side by side: slave on the left, master on the right
 static void _pc_report(void) {
-    enum { ROWS = 27 };
+    enum { ROWS = 36 };
     static uint16_t top[2][ROWS];
     uint32_t total[2] = { 0, 0 };
     const uint32_t *const t = _pc_table();
@@ -299,6 +532,74 @@ static void _pc_report(void) {
             const uint32_t count = SAT_UNCACHED(&_pc_hist[c][0])[i];
 
             dbgio_printf("%-15.15s%4lu ", i < n ? names + i * 24 : "?", total[c] ? count * 1000 / total[c] : 0);
+        }
+    }
+    if (_pc_fine_range[1] > _pc_fine_range[0]) {
+        const uint32_t *h = SAT_UNCACHED(&_pc_fine[0]);
+        static uint16_t fine_top[48];
+        uint32_t ftotal = 0;
+
+        for (int i = 0; i < PCFINE_BINS; i++) {
+            ftotal += h[i];
+        }
+        for (int k = 0; k < 48; k++) {
+            uint32_t best = 0, at = 0;
+
+            for (uint32_t i = 0; i < PCFINE_BINS; i++) {
+                bool taken = false;
+
+                for (int j = 0; j < k; j++) {
+                    taken |= fine_top[j] == i;
+                }
+                if (!taken && h[i] > best) {
+                    best = h[i];
+                    at = i;
+                }
+            }
+            fine_top[k] = at;
+            if (best != 0) {
+                // per mille of all the samples of the CPU running it (counted on both)
+                BLOG("F %08lX %4lu %4lu\n", _pc_fine_range[0] + at * 16, best * 1000 / (total[0] + total[1]) * 2, best * 1000 / ftotal);
+            }
+        }
+    }
+    BLOG("pc en cartucho: maestro %lu/1000 esclavo %lu/1000\n", SAT_UNCACHED(&_pc_cart[0])[0] * 1000 / (total[0] + 1),
+         SAT_UNCACHED(&_pc_cart[0])[1] * 1000 / (total[1] + 1));
+    for (int c = 1; c >= 0; c--) {
+        BLOG("pc %s %lu muestras\n", c ? "esclavo" : "maestro", total[c]);
+        for (int r = 0; r < ROWS; r++) {
+            const uint32_t i = top[c][r];
+            const uint32_t count = SAT_UNCACHED(&_pc_hist[c][0])[i];
+
+            BLOG(" %-24.24s %4lu\n", i < n ? names + i * 24 : "?", total[c] ? count * 1000 / total[c] : 0);
+        }
+    }
+    // With helpers counted for their callers
+    for (int c = 1; c >= 0; c--) {
+        const uint32_t *h = SAT_UNCACHED(&_pc_own[c][0]);
+        uint16_t best_i[ROWS];
+
+        for (int k = 0; k < ROWS; k++) {
+            uint32_t best = 0, at = PCPROF_MAXSYM;
+
+            for (uint32_t i = 0; i <= PCPROF_MAXSYM; i++) {
+                bool taken = false;
+
+                for (int j = 0; j < k; j++) {
+                    taken |= best_i[j] == i;
+                }
+                if (!taken && h[i] > best) {
+                    best = h[i];
+                    at = i;
+                }
+            }
+            best_i[k] = at;
+        }
+        BLOG("pc+aux %s\n", c ? "esclavo" : "maestro");
+        for (int r = 0; r < ROWS; r++) {
+            const uint32_t i = best_i[r];
+
+            BLOG(" %-24.24s %4lu\n", i < n ? names + i * 24 : "?", total[c] ? h[i] * 1000 / total[c] : 0);
         }
     }
 }
@@ -501,6 +802,64 @@ static void _bench_check(void) {
         // Hide the VDP1 layer so the table is readable
         vdp2_sprite_priority_set(0, 0);
     }
+#if SAT_BENCH_FRAME
+    {
+        extern int sat_render_stats[12];
+
+        BLOG("frame %lu nivel %i polys %i dibujados %i\n", _frame, _level, sat_render_stats[0],
+             sat_render_stats[3]);
+        {
+            extern uint32_t gSatDlStats[48][3];
+
+            _slave_wait();
+            for (int i = 0; i < 48; i++) {
+                const uint32_t *e = SAT_UNCACHED(&gSatDlStats[i][0]);
+                const uint32_t us = _ticks_to_us(e[2]);
+
+                if (e[0] != 0 && us >= 300) {
+                    BLOG("dl %08lX vtx %3lu %2lu.%01lu ms\n", e[0], e[1], us / 1000, (us % 1000) / 100);
+                    if (SAT_DLDUMP && us >= 1500 && (e[0] >> 24) == 0x06) { // TEMP: what dynamic lists hold
+                        const uint32_t *w = SAT_UNCACHED((const uint32_t *) e[0]);
+                        for (int k = 0; k < 40; k++) {
+                            BLOG(" %08lX %08lX\n", w[2 * k], w[2 * k + 1]);
+                            if ((w[2 * k] >> 24) == 0xB8) break;
+                        }
+                    }
+                }
+            }
+            {
+                extern uint32_t gSatNatTri[12];
+                const uint32_t *e = SAT_UNCACHED(&gSatNatTri[0]);
+                BLOG("nativo/frame vtx %lu tri %lu recort %lu fuera %lu grandes %lu rapidos %lu\n", e[0], e[1], e[2], e[3], e[4], e[5]);
+            }
+#if SAT_BHV_STATS
+            {
+                extern uint32_t gSatBhvStats[32][3];
+                for (int i = 0; i < 32; i++) {
+                    const uint32_t *e = SAT_UNCACHED(&gSatBhvStats[i][0]);
+                    if (e[0] != 0 && _ticks_to_us(e[1]) / 300 >= 40) {
+                        BLOG("bhv %08lX %4lu us/f %3lu upd/f\n", e[0], _ticks_to_us(e[1]) / 300, e[2] / 300);
+                    }
+                }
+            }
+#endif
+            extern uint32_t gSatNatResets, gSatNatUsed;
+            extern void sm64_nat_dump(uint32_t lo, uint32_t hi, void (*out)(uint32_t, uint32_t, int32_t, uint32_t));
+            BLOG("arena %lu KB reinicios %lu\n", SAT_UNCACHED(&gSatNatUsed)[0] >> 10, SAT_UNCACHED(&gSatNatResets)[0]);
+            cpu_cache_purge();
+            sm64_nat_dump(0x02550000, 0x02560000, _nat_line);
+            extern uint32_t gSatCapFails[32][3];
+            for (int i = 0; i < 32; i++) {
+                const uint32_t *e = SAT_UNCACHED(&gSatCapFails[i][0]);
+
+                if (e[0] != 0) {
+                    BLOG("cap %08lX motivo %lu vtx %lu tri %lu\n", e[0], e[1], e[2] & 0xFFFF, e[2] >> 16);
+                }
+            }
+        }
+        _blog_dump();
+    }
+#endif
     dbgio_puts("\x1b[1;37HFIN");
     _text_flush();
     vdp2_sync();
@@ -516,7 +875,27 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action, int acti
     const int *const stats = sat_render_stats;
 
     _frame++;
+#if SAT_BENCH_FRAME
+#if SAT_BHV_STATS
+    if (_frame == SAT_BENCH_FRAME - 300) {
+        extern uint32_t gSatBhvStats[32][3];
+        memset(gSatBhvStats, 0, sizeof(gSatBhvStats));
+    }
+#endif
+    if (_frame % 30 == 0) {
+        static char msg[64];
+
+        snprintf(msg, sizeof(msg), "frame %lu nivel %i", _frame, level);
+        _bram_progress(msg);
+    }
+#endif
     _dialog_open = dialog >= 0;
+#if SAT_BENCH_FRAME
+    if (level != _level) {
+        BLOG("nivel %i en frame %lu (mario %i %i %i)\n", level, _frame, x, y, z);
+        _blog_keep = _blog_len;
+    }
+#endif
     _level = level;
 
     _stall_vblanks = 0;
@@ -633,6 +1012,12 @@ static void _vblank_out_handler(void *work __unused) {
     _vblanks++;
 
     if (++_stall_vblanks == STALL_VBLANKS) {
+#if SAT_BENCH_FRAME
+        static char msg[96];
+
+        snprintf(msg, sizeof(msg), "COLGADO en %s (frame %lu)", sat_crumb != NULL ? sat_crumb : "?", _frame);
+        _bram_progress(msg);
+#endif
         dbgio_printf("\x1b[27;1H COLGADO en %s (frame %lu)\n VDP1 EDSR %04X COPR %04X", sat_crumb, _frame,
                      MEMORY_READ(16, VDP1(EDSR)), MEMORY_READ(16, VDP1(COPR)));
         _text_flush();
@@ -680,6 +1065,9 @@ int main(void) {
     _pc_start(false);
 #endif
     dbgio_puts("\x1b[2J");
+#if SAT_BENCH_FRAME
+    _mem_bench();
+#endif
     sat_mark("cart ok");
 
     _slave_busy = 0;

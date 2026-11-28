@@ -123,9 +123,101 @@ static float from_fixed64(s64 s, s32 k) {
     return f_from(sign | ((u32) e << 23) | ((top >> 8) & 0x7FFFFF));
 }
 
+// Float bits to fixed point with `frac` fraction bits, rounded toward zero; FALSE if it does
+// not fit 32 bits (or is NaN/inf)
+static inline s32 fix_ok(u32 u, s32 frac, s32 *out) {
+    const s32 e = (s32) EXP(u) - 150 + frac; // f * 2^frac = MANT * 2^(EXP - 150 + frac)
+    u32 m;
+
+    if (e < -23) {
+        *out = 0;
+        return 1;
+    }
+    if (e > 7) {
+        return 0; // f * 2^frac >= 2^31
+    }
+    m = e >= 0 ? MANT(u) * sPow2[e] : shr(MANT(u), -e);
+    *out = (u & SIGN) ? -(s32) m : (s32) m;
+    return 1;
+}
+
+// Fixed point with `frac` fraction bits to float
+static inline float fix_to_float(s32 v, s32 frac) {
+    u32 sign = 0, u, top, e;
+    s32 lz;
+
+    if (v == 0) {
+        return 0.0f;
+    }
+    if (v < 0) {
+        sign = SIGN;
+        u = -(u32) v;
+    } else {
+        u = (u32) v;
+    }
+    lz = clz(u);
+    top = u * sPow2[lz]; // leading 1 at bit 31
+    // 24 bits, rounded to nearest (ties away: a hair off IEEE, well below the fixed point's step)
+    top = (top >> 8) + ((top >> 7) & 1);
+    e = 127 + 31 - lz - frac - 1; // - 1: the leading 1 of top (bit 23, or 24 after a carry) adds it
+    return f_from(sign | ((e << 23) + top));
+}
+
+// Compromise for frame rate: mtxf_mul in fixed point when every element fits (all of SM64's
+// scene matrices): the 3x3 parts as 8.24, the translations as 16.16, a fraction of the block
+// version's time. The error is about 2^-24 of the 3x3 elements and 2^-16 plus 2^-24 of the
+// translations involved for the translation: far below what rendering or object placement can
+// show. FALSE when an element is out of range (then the block version).
+static void sm64_mtxf_mul_block(Mat4 dest, Mat4 a, Mat4 b);
+static int mtxf_mul_fix(Mat4 dest, Mat4 a, Mat4 b) {
+    const u32 *ua = (const u32 *) a, *ub = (const u32 *) b;
+    s32 fa[4][3], fb[4][3], i, j;
+
+    for (i = 0; i < 4; i++) {
+        const s32 frac = i == 3 ? 16 : 24;
+
+        for (j = 0; j < 3; j++) {
+            if (!fix_ok(ua[i * 4 + j], frac, &fa[i][j]) || !fix_ok(ub[i * 4 + j], frac, &fb[i][j])) {
+                return 0;
+            }
+        }
+    }
+    s32 r[4][3];
+
+    // All of it before writing: dest may be a or b, and a result may not fit after all
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 3; j++) {
+            const s64 sum = (s64) fa[i][0] * fb[0][j] + (s64) fa[i][1] * fb[1][j] + (s64) fa[i][2] * fb[2][j];
+            // 8.24 * 8.24 or 16.16 * 8.24: 24 bits too many either way
+            const s64 v = (sum >> 24) + (i == 3 ? fb[3][j] : 0);
+
+            if (v != (s32) v) {
+                return 0;
+            }
+            r[i][j] = (s32) v;
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        const s32 frac = i == 3 ? 16 : 24;
+
+        dest[i][0] = fix_to_float(r[i][0], frac);
+        dest[i][1] = fix_to_float(r[i][1], frac);
+        dest[i][2] = fix_to_float(r[i][2], frac);
+        dest[i][3] = i == 3 ? 1.0f : 0.0f;
+    }
+    return 1;
+}
+
 // dest = a * b, the affine product SM64's mtxf_mul computes (rows 0-2: 3x3 part, row 3:
 // translation). dest may be a or b.
 void sm64_mtxf_mul(Mat4 dest, Mat4 a, Mat4 b) {
+    if (mtxf_mul_fix(dest, a, b)) {
+        return;
+    }
+    sm64_mtxf_mul_block(dest, a, b);
+}
+
+static void sm64_mtxf_mul_block(Mat4 dest, Mat4 a, Mat4 b) {
     const u32 *ua = (const u32 *) a, *ub = (const u32 *) b;
     s32 ra[3][3], rb[3][3], ta[3];
     float out[4][3], tb[3];

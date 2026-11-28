@@ -67,6 +67,10 @@ int main(void) {
         CHECK("mul", a * b, sf__mulsf3(a, b));
         CHECK("add", a + b, sf__addsf3(a, b));
         CHECK("sub", a - b, sf__subsf3(a, b));
+        CHECK("div", a / b, sf__divsf3(a, b));
+        if (a > 0) {
+            CHECK("sqrt", sqrtf(a), sfsqrtf(a));
+        }
 
         int want = (a < b) ? -1 : (a > b) ? 1 : 0;
         int lt = sf__ltsf2(a, b), gt = sf__gtsf2(a, b), le = sf__lesf2(a, b), ge = sf__gesf2(a, b);

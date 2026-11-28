@@ -38,7 +38,15 @@ struct SatScene {
 #define SAT_MAX_POLYS 1990 // the VDP1 VRAM command area holds 2048 entries
 
 // N64 texture formats as fmt << 2 | siz (G_IM_FMT_*, G_IM_SIZ_*)
+// The top of the cart RAM (cached mirror): sm64_surface_collision.c's compact copies of the
+// level's surface lists. gfx_native.inc carves its buffers below.
+#define SAT_SURF_CACHE_BASE 0x027C0000u
+#define SAT_SURF_CACHE_SIZE 0x00040000u
 #define SAT_TEX_NONE 0x1F
+// An untextured polygon's tex: NULL, or this when it is translucent (SAT_TEX_XLU in tfmt as
+// well). sat_render_polys() then needs nothing past the color from it: one cache line less to
+// read from LWRAM per polygon.
+#define SAT_TEX_UNTEXTURED_XLU ((const void *) 1)
 #define SAT_TEX_FMT 0x1F // the format part of SatPoly.tfmt; the rest are flags
 #define SAT_TEX_XLU 0x20 // flag: translucent (VDP1 half-transparency)
 #define SAT_TEX_RGBA16 ((0 << 2) | 2)

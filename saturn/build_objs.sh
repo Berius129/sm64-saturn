@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compiles decomp game logic + the data Castle Grounds needs into SH-2 objects (saturn/obj/).
+# Compiles decomp game logic + the data Castle Grounds, the castle and Bob-omb Battlefield need into SH-2 objects (saturn/obj/).
 # Run saturn/gen_assets.sh first.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,8 +15,9 @@ CFLAGS=(-c -Os -m2 -fsigned-char -fno-strict-aliasing -std=gnu90 -nostdinc -fno-
   -DNO_SEGMENTED_MEMORY
   -I../saturn/src -Iinclude -Ibuild/us -Ibuild/us/include -Isrc -I. -Iinclude/libc)
 
-# profiler.c is replaced by saturn/src/sm64_profile.c
-LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' ! -name profiler.c | sort)
+# profiler.c is replaced by saturn/src/sm64_profile.c, rendering_graph_node.c by sm64_geo.c,
+# shadow.c by sm64_shadow.c
+LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' ! -name profiler.c ! -name rendering_graph_node.c ! -name shadow.c ! -name object_collision.c ! -name surface_collision.c | sort)
 # libultra pieces that are plain C
 ULTRA="lib/src/guMtxF2L.c lib/src/guNormalize.c lib/src/guOrthoF.c lib/src/guPerspectiveF.c
   lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c"
@@ -26,6 +27,8 @@ SATURN=$(ls ../saturn/src/sm64_*.c)
 DATA="data/behavior_data.c levels/scripts.c
   levels/castle_grounds/leveldata.c levels/castle_grounds/script.c levels/castle_grounds/geo.c
   levels/castle_inside/leveldata.c levels/castle_inside/script.c levels/castle_inside/geo.c
+  levels/bob/leveldata.c levels/bob/script.c levels/bob/geo.c bin/generic.c
+  actors/group3.c actors/group3_geo.c actors/group14.c actors/group14_geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
   actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c
   bin/segment2.c bin/outside.c bin/inside.c build/us/bin/water_skybox.c
@@ -36,10 +39,13 @@ fail=0
 for f in $LOGIC $ULTRA $SATURN $DATA; do
     g="${f#build/us/}"; g="${g#build/us-notex/}"; g="${g#../saturn/}"
     o="$OUT/$(echo "$g" | tr / _ | sed 's/\.c$/.o/')"
-    [ "$o" -nt "$f" ] && continue
+    # sm64_gfx.c includes gfx_native.inc
+    if [ "$o" -nt "$f" ] && { [[ "$f" != */sm64_gfx.c ]] || [ "$o" -nt ../saturn/src/gfx_native.inc ]; }; then
+        continue
+    fi
     extra=()
     # Hot Saturn-side code: optimize for speed (the rest stays -Os to fit in HWRAM)
-    case "$f" in */sm64_gfx.c|*/sm64_softfloat.c|*/sm64_mtx.c) extra=(-O2);; esac
+    case "$f" in */sm64_gfx.c) extra=(-O2 -g);; */sm64_softfloat.c|*/sm64_mtx.c|*/sm64_geo.c) extra=(-O2);; esac
     "$CC" "${CFLAGS[@]}" ${extra[@]+"${extra[@]}"} "$f" -o "$o" 2>> "$OUT/errors.log" \
         || { echo "FAIL $f"; rm -f "$o"; fail=$((fail+1)); }
 done

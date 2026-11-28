@@ -25,6 +25,12 @@ enum {
     P_MTX_MUL,
     P_MTX_F2L,
     P_MTX_RZXY,
+    P_GEO_OBJ,   // inside geo_process (sm64_geo.c), outermost calls: objects (all they hold)
+    P_GEO_BG,    // the skybox
+    P_GEO_GEN,   // generated lists (water, environment effects...)
+    P_GEO_SHADOW,
+    P_GEO_ANIM,  // animated parts (Mario's limbs...)
+    P_GEO_BILL,  // billboards
     P_WAIT,      // master idle until the slave finishes the previous frame
     P_TILE,      // tiles of the triangles the slave handed over
     P_VDP1,      // sort + texture cache + VDP1 command list (sat_render.c)
@@ -34,24 +40,33 @@ enum {
     P_GFX_TRI,
     P_GFX_MTX,
     P_GFX_TILES,
+    P_GFX_OTHER, // other commands
+    P_GFX_NAT,   // native meshes (gfx_native.inc)
     P_POOL,      // calls column = free KB in the main pool
     P_TEX,       // calls column = texture cache entries, ms column = VRAM KB (as tenths)
     P_TEX_FLUSH, // calls column = texture cache entries dropped, in all
     P_TEX_CONV,  // calls column = textures converted per frame, ms column = their KB (as tenths)
     P_TEX_RELAYOUT, // calls column = cache relayouts in the report window
+    P_CULL,      // calls column = vertex batches culled whole (sm64_gfx.c)
+    P_CULL_VTX,  // calls column = cells skipped
+    P_NAT_VTX,   // calls column = vertices still interpreted
+    P_NAT_OK,    // calls column = meshes compiled so far
+    P_NAT_FAIL,  // calls column = big display lists that could not be (last reason in ms column)
     P_FRAME,     // wall time per frame, from the vblank count
     P_COUNT
 };
 
 static const char *const sNames[P_COUNT] = {
     "logica", "render N64", " objetos", "  mario", " camara", " find_floor", " find_walls",
-    " find_ceil", " col. objetos", " geo_process", "  mtxf_mul", "  guMtxF2L", "  mtxf_rot_zxy",
-    "espera esclavo", "teselado", "lista vdp1", "envio vdp1", "export dl (2)", " vtx", " tri", " mtx", " tiles",
-    "pool libre KB", "texturas / KB", " descartadas", " convert. / KB", " rehechas", "frame total",
+    " find_ceil", " col. objetos", " geo_process", "  mtxf_mul", "  guMtxF2L", "  mtxf_rot_zxy", "  objetos", "  fondo", "  generados", "  sombras", "  animacion", "  billboard",
+    "espera esclavo", "teselado", "lista vdp1", "envio vdp1", "export dl (2)", " vtx", " tri", " mtx", " tiles", " otros", " nativo",
+    "pool libre KB", "texturas / KB", " descartadas", " convert. / KB", " rehechas", "celdas dib.", " celdas fuera", "vtx interpret.", "mallas nativas", " fallidas", "frame total",
 };
 
-extern u32 gSatGfxTicks[4];
+extern u32 gSatGfxTicks[5];
 extern u32 gSatGfxCount[4];
+extern u32 gSatGeoTicks[6];
+extern u32 gSatNatStats[6];
 
 static u32 sTicks[P_COUNT];
 static u32 sCalls[P_COUNT];
@@ -106,6 +121,8 @@ void sm64_profile_frame(void) {
     sTicks[P_GFX_VTX] = gfxTicks[0];
     sTicks[P_GFX_TRI] = gfxTicks[1];
     sTicks[P_GFX_MTX] = gfxTicks[2];
+    sTicks[P_GFX_OTHER] = gfxTicks[3];
+    sTicks[P_GFX_NAT] = gfxTicks[4];
     sCalls[P_GFX_VTX] = gfxCount[1];
     sCalls[P_GFX_TRI] = gfxCount[2];
     sCalls[P_GFX_MTX] = gfxCount[0];
@@ -124,8 +141,27 @@ void sm64_profile_frame(void) {
         sTicks[P_TEX_CONV] = converted_kb * 21;
         sCalls[P_TEX_RELAYOUT] = relayouts * REPORT_FRAMES;
     }
+    {
+        const u32 *nat = SAT_UNCACHED(&gSatNatStats[0]);
+
+        sCalls[P_CULL] = nat[0];
+        sCalls[P_CULL_VTX] = nat[1];
+        sCalls[P_NAT_VTX] = nat[2];
+        sCalls[P_NAT_OK] = nat[3] * REPORT_FRAMES;
+        sCalls[P_NAT_FAIL] = nat[4] * REPORT_FRAMES;
+        sTicks[P_NAT_FAIL] = nat[5] * REPORT_FRAMES * 210; // shown as ms: the reason code
+        bzero(gSatNatStats, 3 * sizeof(u32));
+    }
     bzero(gSatGfxTicks, sizeof(gSatGfxTicks));
     bzero(gSatGfxCount, sizeof(gSatGfxCount));
+    {
+        s32 k;
+
+        for (k = 0; k < 6; k++) {
+            sTicks[P_GEO_OBJ + k] = gSatGeoTicks[k];
+        }
+        bzero(gSatGeoTicks, sizeof(gSatGeoTicks));
+    }
     sat_show_profile(sNames, sTicks, sCalls, P_COUNT, REPORT_FRAMES);
     bzero(sTicks, sizeof(sTicks));
     bzero(sCalls, sizeof(sCalls));
