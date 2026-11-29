@@ -656,10 +656,16 @@ static struct Surface *find_static_floor(s32 cellZ, s32 cellX, s32 x, s32 y, s32
 
 // A new level or area: every list is rebuilt from scratch
 void __real_load_area_terrain(s16 index, TerrainData *data, RoomData *surfaceRooms, s16 *macroObjects);
+extern s16 gCurrLevelNum;
+void sat_sfx_level(int level); // sat_audio.c
+
 void __wrap_load_area_terrain(s16 index, TerrainData *data, RoomData *surfaceRooms, s16 *macroObjects) {
     sSurfGen++;
     __real_load_area_terrain(index, data, surfaceRooms, macroObjects);
     sSurfGen++;
+    // A level's area comes in, the screen black: its sound effects with it (only a new level's
+    // pack reads the CD)
+    sat_sfx_level(gCurrLevelNum);
 }
 
 /**

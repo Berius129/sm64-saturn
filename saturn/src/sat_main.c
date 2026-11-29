@@ -1071,8 +1071,27 @@ static int32_t _load_file(const cdfs_filelist_t *filelist, const char *name, voi
     return -1;
 }
 
+static cdfs_filelist_t _filelist; // the CD's root, read at boot
+
+// During the game (a level's sounds, sat_audio.c): quietly, the frame waits for it
+int sat_cd_load(const char *name, void *dest, unsigned int max) {
+    for (uint32_t i = 0; i < _filelist.entries_count; i++) {
+        const cdfs_filelist_entry_t *const e = &_filelist.entries[i];
+
+        if (strcmp(e->name, name) == 0) {
+            if (e->size > max || cd_block_sectors_read(e->starting_fad, dest, e->size) != 0) {
+                return -1;
+            }
+            cpu_cache_purge();
+            _stall_vblanks = 0;
+            return (int) e->size;
+        }
+    }
+    return -1;
+}
+
 static void _load_cart_data(void) {
-    static cdfs_filelist_t filelist;
+    cdfs_filelist_t *const filelist = &_filelist;
 
     dram_cart_init();
     if (dram_cart_id_get() != DRAM_CART_ID_4MIB) {
@@ -1081,23 +1100,24 @@ static void _load_cart_data(void) {
 
     cdfs_config_default_set();
     cdfs_filelist_entry_t *const entries = cdfs_entries_alloc(FILELIST_ENTRY_COUNT);
-    cdfs_filelist_init(&filelist, entries, FILELIST_ENTRY_COUNT);
-    cdfs_filelist_root_read(&filelist);
+    cdfs_filelist_init(filelist, entries, FILELIST_ENTRY_COUNT);
+    cdfs_filelist_root_read(filelist);
 
-    if (_load_file(&filelist, "CART.BIN", __cart_start, (uint32_t) (__cart_end - __cart_start)) < 0) {
+    if (_load_file(filelist, "CART.BIN", __cart_start, (uint32_t) (__cart_end - __cart_start)) < 0) {
         _halt("no se encontro CART.BIN en el CD");
     }
     // Sound effects (sat_audio.c): the cold ones in their part of the cart; those kept in sound
     // RAM through LWRAM, which the game does not use yet
     if (!sat_skip_menus) {
         void *const store = (void *) SAT_SFX_CART_BASE;
-        const int32_t pinned = _load_file(&filelist, "SFXP.BIN", POOL_START,
+        const int32_t pinned = _load_file(filelist, "SFXP.BIN", POOL_START,
                                           (uint32_t) ((uint8_t *) POOL_END - (uint8_t *) POOL_START));
 
         if ((uintptr_t) __cart_end > SAT_SFX_CART_BASE) {
             _halt("CART.BIN llega a la zona de los efectos de sonido");
         }
-        if (_load_file(&filelist, "SFXC.BIN", store, SAT_SFX_CART_MAX) >= 0 && pinned >= 0) {
+        // The pack for levels without one of their own (sat_sfx_level() reads the others)
+        if (_load_file(filelist, "SFX_00.BIN", store, SAT_SFX_CART_MAX) >= 0 && pinned >= 0) {
             sat_sfx_init(POOL_START, (unsigned int) pinned, store);
         }
     }

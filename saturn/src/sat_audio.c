@@ -151,6 +151,19 @@ void sat_music_play(int seq, int loop) {
     }
 }
 
+// After a read from the disc (sat_sfx_level()): the drive stopped playing, and reading
+// connected it to a filter again. The track starts over.
+void sat_music_resume(void) {
+    const int seq = _seq;
+
+    cd_block_cmd_cd_dev_connection_set(0xFF);
+    _pending.on = false;
+    if (seq >= 0) {
+        _seq = -1;
+        sat_music_play(seq, !_once);
+    }
+}
+
 void sat_music_stop(void) {
     if (_seq >= 0 || _pending.on) {
         _pending.stop = true;
@@ -205,9 +218,10 @@ int sat_music_update(void) {
 
 // ---- Sound effects: SCSP voices playing samples from sound RAM ----
 // saturn/audio/build_sfx.py renders every sound effect with the game's audio engine (as the
-// sound player sequence plays it for play_sound()) and packs what fits: the commonest ones in
-// sound RAM for good (cd/SFXP.BIN, 8-bit PCM from address 0), the others in the cart as IMA
-// ADPCM (cd/SFXC.BIN), decoded into a cache at the top of sound RAM the first time they play.
+// sound player sequence plays it for play_sound()): Mario's and the menus' stay in sound RAM
+// for good (cd/SFXP.BIN, 8-bit PCM from address 0); the rest come in one pack per level
+// (cd/SFX_nn.BIN, IMA ADPCM), read into the cart as the level starts (sat_sfx_level()) and
+// decoded into a cache at the top of sound RAM the first time they play.
 // sm64_audio.c turns the game's play_sound() calls into sat_sfx_*().
 #include "sat_sfx_table.h"
 
@@ -229,13 +243,22 @@ struct Voice {
     uint32_t end_vbl;   // a sound that plays once is over then
     uint32_t last_req;  // a continuous one: when it was last asked for (game frames)
     uint32_t start, bytes; // where its sample is in sound RAM
-    int16_t sfx;        // sat_sfx[] index, -1 free
+    int16_t sfx;        // a sound as _sfx_index has it, -1 free
     uint8_t loop;
 };
 
 static struct Voice _voice[VOICES];
-static int16_t _sfx_index[10][128]; // (bank, id) -> sat_sfx[] index, or -1
-static int32_t _cache_at[SAT_SFX_COUNT]; // where a cold sound sits in the cache, or -1
+static int32_t _sample_at(int s);
+static void _use_pack(const struct SatSfxPack *p);
+// (bank, id) -> sat_sfx_pinned[] index, PACK | index in the pack's table, or -1
+#define PACK 0x4000
+static int16_t _sfx_index[10][128];
+static const struct SatSfxPack *_pack; // in the cart now
+static int32_t _cache_at[SAT_SFX_PACK_MOST]; // where a pack's sound sits in the cache, or -1
+
+static inline const struct SatSfx *_entry(int s) {
+    return (s & PACK) ? &_pack->sfx[s & ~PACK] : &sat_sfx_pinned[s];
+}
 static uint32_t _cache_cursor = CACHE_BASE;
 static const uint8_t *_cart_store;
 static uint32_t _frame;
@@ -265,13 +288,9 @@ void sat_sfx_init(const void *pinned, unsigned int pinned_bytes, const void *car
     for (i = CACHE_END / 2; i < SOUND_RAM_SIZE / 2; i++) {
         SOUND_RAM[i] = 0;
     }
-    memset(_sfx_index, 0xFF, sizeof(_sfx_index));
-    for (i = 0; i < SAT_SFX_COUNT; i++) {
-        _sfx_index[sat_sfx[i].bank][sat_sfx[i].id & 0x7F] = (int16_t) i;
-        _cache_at[i] = -1;
-    }
     _cart_store = (const uint8_t *) cart_store;
     _sfx_ready = true;
+    _use_pack(&sat_sfx_packs[0]); // read at boot
 }
 
 // IMA ADPCM, as build_sfx.py encodes it: 4 bits a sample, high nibble first
@@ -316,18 +335,88 @@ static void _key_off(int v) {
     SLOT(v, 0x00) = (SLOT(v, 0x00) & ~KYONB) | KYONEX;
 }
 
+// The pack now in the cart: every sound of the old one stops, the cache starts empty
+static void _use_pack(const struct SatSfxPack *p) {
+    uint32_t i;
+
+    for (i = 0; i < VOICES; i++) {
+        if (_voice[i].sfx >= 0 && (_voice[i].sfx & PACK)) {
+            _key_off(i);
+            _voice[i].sfx = -1;
+        }
+    }
+    _pack = p;
+    memset(_sfx_index, 0xFF, sizeof(_sfx_index));
+    for (i = 0; i < SAT_SFX_PINNED_COUNT; i++) {
+        _sfx_index[sat_sfx_pinned[i].bank][sat_sfx_pinned[i].id & 0x7F] = (int16_t) i;
+    }
+    for (i = 0; i < p->count; i++) {
+        _sfx_index[p->sfx[i].bank][p->sfx[i].id & 0x7F] = (int16_t) (PACK | i);
+    }
+    for (i = 0; i < SAT_SFX_PACK_MOST; i++) {
+        _cache_at[i] = -1;
+    }
+    _cache_cursor = CACHE_BASE;
+    // Peach's letter (SOUND_PEACH_DEAR_MARIO) is the first sound of a new game and seven seconds
+    // long: decoded now, not as the letter opens (about 90 ms)
+    if (_sfx_index[2][0x28] >= 0) {
+        _sample_at(_sfx_index[2][0x28]);
+    }
+}
+
+// As a level starts (its area's terrain loads, the screen black): its pack, from the CD. The
+// drive stops the music to read it, about a second; the track starts over after.
+void sat_sfx_level(int level) {
+    const struct SatSfxPack *p = &sat_sfx_packs[0];
+    char name[16];
+    uint32_t i;
+
+    if (!_sfx_ready) {
+        return;
+    }
+    for (i = 0; i < SAT_SFX_PACKS; i++) {
+        if (sat_sfx_packs[i].level == level) {
+            p = &sat_sfx_packs[i];
+        }
+    }
+    if (p == _pack) {
+        return;
+    }
+    for (i = 0; i < VOICES; i++) {
+        if (_voice[i].sfx >= 0 && (_voice[i].sfx & PACK)) {
+            _key_off(i);
+            _voice[i].sfx = -1;
+        }
+    }
+    name[0] = 'S', name[1] = 'F', name[2] = 'X', name[3] = '_';
+    name[4] = (char) ('0' + p->level / 10), name[5] = (char) ('0' + p->level % 10);
+    name[6] = '.', name[7] = 'B', name[8] = 'I', name[9] = 'N', name[10] = 0;
+    if (sat_cd_load(name, (void *) _cart_store, SAT_SFX_CART_MAX) < 0) {
+        p = &sat_sfx_packs[0]; // the cart holds no pack now: none of them plays
+        _pack = p;
+        memset(_sfx_index, 0xFF, sizeof(_sfx_index));
+        for (i = 0; i < SAT_SFX_PINNED_COUNT; i++) {
+            _sfx_index[sat_sfx_pinned[i].bank][sat_sfx_pinned[i].id & 0x7F] = (int16_t) i;
+        }
+    } else {
+        _use_pack(p);
+    }
+    sat_music_resume();
+}
+
 // Where the sound's sample is in sound RAM: a cold one is decoded into the cache first,
 // over the oldest there (and whatever voice still plays from that)
 static int32_t _sample_at(int s) {
-    const struct SatSfx *e = &sat_sfx[s];
+    const struct SatSfx *e = _entry(s);
     const uint32_t bytes = (e->length + 1) & ~1u;
+    const int k = s & ~PACK;
     uint32_t at, i;
 
-    if (!e->cold) {
+    if (!(s & PACK)) {
         return (int32_t) e->offset;
     }
-    if (_cache_at[s] >= 0) {
-        return _cache_at[s];
+    if (_cache_at[k] >= 0) {
+        return _cache_at[k];
     }
     if (bytes > CACHE_END - CACHE_BASE) {
         return -1;
@@ -337,9 +426,9 @@ static int32_t _sample_at(int s) {
     }
     at = _cache_cursor;
     _cache_cursor = (at + bytes + 3) & ~3u;
-    for (i = 0; i < SAT_SFX_COUNT; i++) {
+    for (i = 0; i < _pack->count; i++) {
         if (_cache_at[i] >= 0 && (uint32_t) _cache_at[i] < at + bytes
-            && (uint32_t) _cache_at[i] + ((sat_sfx[i].length + 1) & ~1u) > at) {
+            && (uint32_t) _cache_at[i] + ((_pack->sfx[i].length + 1) & ~1u) > at) {
             _cache_at[i] = -1;
         }
     }
@@ -350,7 +439,7 @@ static int32_t _sample_at(int s) {
         }
     }
     _decode(_cart_store + e->offset, e->length, at);
-    _cache_at[s] = (int32_t) at;
+    _cache_at[k] = (int32_t) at;
     return (int32_t) at;
 }
 
@@ -397,7 +486,7 @@ static uint16_t _pitch(uint32_t rate) {
 }
 
 static void _start(int v, int s, int32_t at) {
-    const struct SatSfx *e = &sat_sfx[s];
+    const struct SatSfx *e = _entry(s);
     struct Voice *vo = &_voice[v];
     volatile int spin;
 
@@ -489,7 +578,7 @@ void sat_sfx_stop(unsigned int bits, const float *pos) {
     int v;
 
     for (v = 0; v < VOICES; v++) {
-        if (_voice[v].sfx >= 0 && sat_sfx[_voice[v].sfx].bank == bank && sat_sfx[_voice[v].sfx].id == id
+        if (_voice[v].sfx >= 0 && _entry(_voice[v].sfx)->bank == bank && _entry(_voice[v].sfx)->id == id
             && _voice[v].pos == pos) {
             _stop_if(v);
         }
@@ -510,7 +599,7 @@ void sat_sfx_stop_banks(unsigned int mask) {
     int v;
 
     for (v = 0; v < VOICES; v++) {
-        if (_voice[v].sfx >= 0 && (mask & (1u << sat_sfx[_voice[v].sfx].bank))) {
+        if (_voice[v].sfx >= 0 && (mask & (1u << _entry(_voice[v].sfx)->bank))) {
             _stop_if(v);
         }
     }

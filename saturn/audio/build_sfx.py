@@ -18,6 +18,9 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sfx_usage  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SM64 = os.path.join(ROOT, "sm64")
 DATA = os.path.join(SM64, "build", "host-sound")
@@ -50,6 +53,7 @@ ABSENT_TERRAIN = (5, 6, 7)
 # What Castle Grounds, the castle and Bob-omb Battlefield need besides Mario (sounds.h names
 # without SOUND_; a name ending in _ takes every name that starts with it)
 NEEDED = """
+PEACH_DEAR_MARIO
 GENERAL_COIN GENERAL_COIN_WATER GENERAL_COIN_SPURT GENERAL_COIN_DROP GENERAL_RED_COIN GENERAL_COLLECT_1UP
 GENERAL_STAR_APPEARS GENERAL2_STAR_APPEARS GENERAL_SHORT_STAR GENERAL2_1UP_APPEAR
 GENERAL_OPEN_WOOD_DOOR GENERAL_CLOSE_WOOD_DOOR GENERAL_OPEN_IRON_DOOR GENERAL_CLOSE_IRON_DOOR GENERAL_STAR_DOOR_OPEN
@@ -93,6 +97,8 @@ def needed(name):
 def tier(key, name):
     """0 first; 9 never (levels not ported yet, the ending)."""
     bank, sid = key
+    if name == "SOUND_PEACH_DEAR_MARIO":
+        return 2  # the intro's letter
     if "PEACH" in name or "BOWSER" in name or "PYRAMID" in name or "EYEROK" in name or "THANK_YOU" in name \
             or "CREDITS" in name or "VOLCANO" in name or "QUICKSAND" in name or "MOVINGSAND" in name \
             or "LAVA" in name or "ITS_A_ME" in name:
@@ -112,17 +118,26 @@ def tier(key, name):
     return 5
 
 
+# Long ones that must stay whole: their length (s) and a rate that keeps them under the 65535
+# samples an SCSP voice plays
+WHOLE = {"SOUND_PEACH_DEAR_MARIO": (7.2, 9000)}
+
+
 def rate_of(key, name):
+    if name in WHOLE:
+        return WHOLE[name][1]
     # Voices and the menus keep their highs; footsteps, hits and objects do well enough at 8 kHz
     return RATE if key[0] in (2, 7) else LOW_RATE
 
 
 def cap(key, name, continuous):
     """Seconds a sound may last in sound RAM: a continuous one loops what is kept."""
+    if name in WHOLE:
+        return WHOLE[name][0]
     if continuous:
-        return 0.6
+        return 0.5
     if key[0] in (2, 7):
-        return 1.2
+        return 1.0
     return 0.7 if tier(key, name) <= 2 else 0.5
 
 
@@ -255,34 +270,52 @@ def main():
     total32 = sum(len(c[1]) for c in clips.values())
     print("%d sounds, %d audible, %.1f s in all" % (len(table), len(clips), total32 / 32000.0), file=sys.stderr)
 
-    # What goes in, by tier: first into the part of sound RAM that holds sounds for good (Mario,
-    # the menus), then into the cart (copied into sound RAM's cache when played, sat_audio.c),
-    # each cut to a length that keeps its point
+    # Sound RAM for good: Mario and the menus, by tier, as long as it lasts
     def rank(k):
         name = table[k][0]
         base = name.split("+")[0][len("SOUND_"):]
         return (tier(k, name), NEEDED.index(base) if base in NEEDED else len(NEEDED), k)
 
+    def size(k):
+        name = table[k][0]
+        r = rate_of(k, name)
+        n = min(len(clips[k][1]) * r // clips[k][0], int(cap(k, name, clips[k][2]) * r))
+        return (n + 1) & ~1
+
     order = sorted(clips, key=rank)
-    pinned, cold, left = [], [], []
-    psize = csize = 0
+    pinned, psize = [], 0
     for key in order:
-        name = table[key][0]
-        if tier(key, name) >= 9:
-            continue
-        r = rate_of(key, name)
-        n = min(len(clips[key][1]) * r // clips[key][0], int(cap(key, name, clips[key][2]) * r))
-        n = (n + 1) & ~1
-        if tier(key, name) <= 1 and psize + n <= PINNED:
+        if tier(key, table[key][0]) <= 1 and psize + size(key) <= PINNED:
             pinned.append(key)
-            psize += n
-        elif n <= CACHE and csize + n // 2 + 1 <= CART_STORE:
-            cold.append(key)
-            csize += n // 2 + 1
-        else:
-            left.append(name)
-    print("%d Hz: %d in sound RAM (%d KB), %d in the cart (%d KB); left out %d: %s" % (
-        RATE, len(pinned), psize // 1024, len(cold), csize // 1024, len(left), " ".join(left)), file=sys.stderr)
+            psize += size(key)
+    pinned_set = set(pinned)
+
+    # One pack per level for the cart, loaded from the CD as the level starts (sat_audio.c):
+    # what did not fit in sound RAM of Mario's and the menus', the level's objects' sounds, then
+    # what the rest of the game may play anywhere (sfx_usage.py). Pack 0 is for levels with none.
+    folders = re.findall(r"levels/(\w+)/script\.c", open(os.path.join(ROOT, "saturn", "build_objs.sh")).read())
+    common, per_level = sfx_usage.usage(SM64, folders)
+    base_of = lambda k: table[k][0].split("+")[0]
+    absent = lambda k: k[0] in (0, 1) and (k[1] < 0x38 or 0x60 <= k[1] < 0x68) and (k[1] & 7) in ABSENT_TERRAIN
+
+    def pack_for(level_sounds):
+        first = [k for k in order if k not in pinned_set and tier(k, table[k][0]) <= 1]
+        mine = [k for k in order if k not in pinned_set and base_of(k) in level_sounds and not absent(k)]
+        rest = [k for k in order if k not in pinned_set and base_of(k) in common and tier(k, table[k][0]) < 9]
+        keys, total, seen = [], 0, set()
+        for k in first + mine + rest:
+            n = size(k)
+            if k in seen or n > CACHE or total + n // 2 + 4 > CART_STORE:
+                continue
+            seen.add(k)
+            keys.append(k)
+            total += n // 2 + 4
+        left = [table[k][0] for k in mine + rest if k not in seen]
+        return keys, sorted(set(left))
+
+    packs = {0: pack_for(set())}
+    for level, sounds_here in sorted(per_level.items()):
+        packs[level] = pack_for(sounds_here)
 
     def pack(keys, adpcm):
         blob, at = bytearray(), {}
@@ -300,31 +333,48 @@ def main():
                 blob += b"\0" * (4 - (len(blob) & 3))
         return blob, at
 
-    pblob, pat = pack(pinned, False)
-    cblob, cat = pack(cold, True)
     cd = os.path.join(ROOT, "saturn", "cd")
     os.makedirs(cd, exist_ok=True)
+    for old in os.listdir(cd):
+        if re.match(r"SFX\w*\.BIN$", old):
+            os.remove(os.path.join(cd, old))
+    pblob, pat = pack(pinned, False)
     open(os.path.join(cd, "SFXP.BIN"), "wb").write(pblob)
-    open(os.path.join(cd, "SFXC.BIN"), "wb").write(cblob)
+    print("sound RAM: %d sounds, %d KB" % (len(pinned), len(pblob) // 1024), file=sys.stderr)
+
+    def entries(f, var, keys, at):
+        f.write("static const struct SatSfx %s[] = {\n" % var)
+        for key in sorted(keys):
+            off, n, cont = at[key]
+            f.write("    { 0x%05X, %5d, %d, 0x%02X, %d, %5d }, // %s\n" % (
+                off, n, key[0], key[1], 1 if cont else 0, rate_of(key, table[key][0]), table[key][0]))
+        f.write("};\n")
 
     with open(os.path.join(ROOT, "saturn", "src", "sat_sfx_table.h"), "w") as f:
         f.write("// GENERATED by saturn/audio/build_sfx.py -- do not edit.\n")
-        f.write("// Sound effects as 8-bit PCM: in sound RAM from 0 for good (cd/SFXP.BIN),\n")
-        f.write("// or in the cart (cd/SFXC.BIN, IMA ADPCM), decoded into sound RAM's cache when played.\n")
+        f.write("// Sound effects as 8-bit PCM: in sound RAM from 0 for good (cd/SFXP.BIN), or in the\n")
+        f.write("// level's pack (cd/SFX_nn.BIN, IMA ADPCM, in the cart), decoded into sound RAM when played.\n")
         f.write("#define SAT_SFX_PINNED_BYTES %d\n" % len(pblob))
-        f.write("#define SAT_SFX_CART_BYTES %d\n" % len(cblob))
-        f.write("struct SatSfx {\n    unsigned int offset;   // in sound RAM, or in the cart store if cold\n"
+        f.write("struct SatSfx {\n    unsigned int offset;   // in sound RAM, or in the pack\n"
                 "    unsigned short length; // samples\n    unsigned char bank, id;\n"
                 "    unsigned char loop;    // continuous: loops while asked for\n"
-                "    unsigned char cold;    // in the cart\n"
                 "    unsigned short rate;   // Hz\n};\n")
-        f.write("static const struct SatSfx sat_sfx[] = {\n")
-        rows = [(k, pat[k], 0) for k in pinned] + [(k, cat[k], 1) for k in cold]
-        for key, (off, n, cont), c in sorted(rows):
-            f.write("    { 0x%05X, %5d, %d, 0x%02X, %d, %d, %5d }, // %s\n" % (
-                off, n, key[0], key[1], 1 if cont else 0, c, rate_of(key, table[key][0]), table[key][0]))
-        f.write("};\n#define SAT_SFX_COUNT %d\n" % len(rows))
-    print("SFXP.BIN %d KB, SFXC.BIN %d KB" % (len(pblob) // 1024, len(cblob) // 1024), file=sys.stderr)
+        f.write("struct SatSfxPack {\n    short level; // LEVEL_*, 0: any other\n    unsigned short count;\n"
+                "    const struct SatSfx *sfx;\n};\n")
+        entries(f, "sat_sfx_pinned", pinned, pat)
+        f.write("#define SAT_SFX_PINNED_COUNT %d\n" % len(pinned))
+        most = 0
+        for level, (keys, left) in packs.items():
+            blob, at = pack(keys, True)
+            open(os.path.join(cd, "SFX_%02d.BIN" % level), "wb").write(blob)
+            entries(f, "sat_sfx_pack_%d" % level, keys, at)
+            most = max(most, len(keys))
+            print("pack %2d: %d sounds, %d KB; left out %d: %s" % (level, len(keys), len(blob) // 1024, len(left),
+                                                                  " ".join(left)), file=sys.stderr)
+        f.write("static const struct SatSfxPack sat_sfx_packs[] = {\n")
+        for level, (keys, _) in packs.items():
+            f.write("    { %d, %d, sat_sfx_pack_%d },\n" % (level, len(keys), level))
+        f.write("};\n#define SAT_SFX_PACKS %d\n#define SAT_SFX_PACK_MOST %d\n" % (len(packs), most))
 
 
 if __name__ == "__main__":

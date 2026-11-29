@@ -123,6 +123,10 @@ void sat_sfx_stop(unsigned int bits, const float *pos);
 void sat_sfx_stop_source(const float *pos);
 void sat_sfx_stop_banks(unsigned int mask);
 void sat_sfx_frame(void);
+void sat_sfx_level(int level); // the level's pack of sounds (reads the CD)
+void sat_music_resume(void);   // after a read from the CD
+// sat_main.c: a file of the CD's root into dest (at most max bytes): its size, or -1
+int sat_cd_load(const char *name, void *dest, unsigned int max);
 void sat_music_play(int seq, int loop);
 void sat_music_stop(void);
 void sat_music_fade(int level, int frames);
