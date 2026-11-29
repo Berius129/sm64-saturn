@@ -5,17 +5,51 @@ Experimental port of Super Mario 64 to the Sega Saturn, built on the
 [libyaul](https://github.com/yaul-org/libyaul).
 
 **No Nintendo or Sega copyrighted material is included.** You need your own
-Super Mario 64 (USA) ROM to extract assets, and your own Saturn BIOS to run
-the result in an emulator.
+Super Mario 64 (USA) ROM to extract assets (and to render the music and sound
+effects), and your own Saturn BIOS to run the result in an emulator. Generated
+assets (`cd/*.BIN`, `audio-tracks/`, `disc/`) are kept out of git.
 
 ## Status
+
+Playable in Mednafen with the 4 MB RAM cartridge:
+
+- **Levels:** Castle Grounds, the castle's inside, Bob-omb Battlefield (all acts).
+- **Menus:** file select and act (star) select from the original game; the title screen
+  (Goddard's Mario head) is skipped.
+- **Saves:** kept in the Saturn's internal backup RAM (BIOS backup library), file `SM64_SATURN`.
+- **Music:** all 34 sequences, rendered by the game's own audio engine and played as CD audio
+  tracks with their loop points. The level music queue, jingles and secondary music follow
+  the original.
+- **Sound effects:** rendered the same way and played on SCSP voices, with distance volume and
+  pan. Mario's and the menus' stay in sound RAM; each level's others come in a pack read from
+  the CD as the level starts.
+- **Frame rate:** about 24 fps in most places (see below), with compromises (level of detail,
+  object throttling, flat-shaded far geometry).
+
+Phases:
 
 - [x] Phase 0 – environment (SH-2 toolchain, Mednafen, asset extraction)
 - [x] Phase 1 – libyaul 3D hello world running in Mednafen
 - [~] Phase 2 – skipped (PC build not needed; use an N64 emulator for reference)
-- [x] Phase 3 – game logic (Mario, collision, objects) running headless on SH-2
-- [ ] Phase 4 – VDP1/VDP2 renderer, first level
-- [ ] Phase 5 – dual SH-2, audio, performance, more levels
+- [x] Phase 3 – game logic (Mario, collision, objects) running on SH-2
+- [x] Phase 4 – VDP1/VDP2 renderer, first levels
+- [~] Phase 5 – dual SH-2, audio, performance, more levels (in progress)
+
+## How it works
+
+| Part | Where |
+|---|---|
+| Game logic | the decomp, unchanged, on the master SH-2 (`saturn/build_objs.sh`) |
+| Display lists | interpreted on the slave SH-2 into VDP1 polygons and sprites (`saturn/src/sm64_gfx.c`); static geometry compiled into native meshes (`gfx_native.inc`) |
+| Graph and matrices | fixed point (`sm64_geo.c`, `sm64_mtx.c`); fast soft-float (`sm64_softfloat.c`) |
+| Collision | per-cell surface cache in the cart (`sm64_surface_collision.c`) |
+| Menus, saves | `sm64_menu.c`, `sm64_entry.c`, `sm64_ultra.c` (EEPROM → backup RAM) |
+| Music | `saturn/audio/build_music.sh` + `render.c` (host renderer), `sat_audio.c`, `sm64_audio.c` |
+| Sound effects | `saturn/audio/build_sfx.py` + `sfx_usage.py` (which sounds each level needs), `sat_audio.c` |
+
+Memory: HWRAM holds code and hot data, LWRAM the game's main pool, the 4 MB cart the level and
+actor data (`CART.BIN`), native meshes, the surface cache and the level's sound pack. Sound
+RAM (512 KB) holds the resident sound effects and a cache for the level's.
 
 ## Layout
 
@@ -23,9 +57,11 @@ the result in an emulator.
 |---|---|
 | `sm64/` | decomp (submodule) |
 | `libyaul/` | Saturn SDK (submodule) |
+| `saturn/` | the port: sources in `src/`, build scripts, `bench.sh` |
+| `saturn/audio/` | music and sound effect renderer and packers (run on the build machine) |
 | `toolchain/build-sh2.sh` | builds a big-endian SH-2 GCC 14 toolchain into `toolchain/sh2` |
 | `emu/build-emu.sh` | builds SDL2 + Mednafen (Saturn only) into `emu/local` |
-| `yaul.env` | environment to `source` before building |
+| `yaul.env` | environment to `source` (from bash) before building |
 
 ## Setup (macOS, no admin needed)
 
@@ -36,34 +72,75 @@ toolchain/build-sh2.sh        # expects the source tarballs in toolchain/src
 emu/build-emu.sh
 cp /path/to/your/rom.z64 sm64/baserom.us.z64
 (cd sm64 && make -C tools && python3 extract_assets.py us)
-source yaul.env
 ```
 
 Mednafen expects the Saturn BIOS in `~/.mednafen/firmware/` as
 `mpr-17933.bin` (USA/EU) and `sega_101.bin` (JP).
 
-After the toolchain, build libyaul and its host tools:
+After the toolchain, build libyaul (with the local patch) and its host tools:
 
 ```sh
-source yaul.env
+source yaul.env               # from bash: it uses BASH_SOURCE
+git -C libyaul apply ../saturn/patches/libyaul-exception-stackdump.patch
 (cd libyaul && gmake install-release)
 (cd libyaul/tools && gmake STRIP=true && gmake install STRIP=true)   # macOS strip lacks -s
 ```
 
-## Phase 3 result (Castle Grounds, Mednafen, `-Os`, unoptimized memory placement)
+The patch makes the exception screen show a breadcrumb and a stack dump.
 
-| Part | ms / frame |
+## Build
+
+```sh
+source yaul.env
+saturn/gen_assets.sh                # decomp assets (textures, text, level headers)
+saturn/build_objs.sh                # decomp + port sources into saturn/obj/libsm64.a
+saturn/audio/build_music.sh         # music: saturn/audio-tracks/ (~290 MB of CD audio)
+python3 saturn/audio/build_sfx.py   # sound effects: saturn/cd/SFXP.BIN, SFX_nn.BIN
+(cd saturn && gmake)                # saturn/sm64sat.iso and saturn/disc/sm64sat.cue
+```
+
+The audio steps only need to run once, or when levels are added (`build_sfx.py` reads
+`build_objs.sh` to know which levels are ported). After changing `saturn/undefined.txt`,
+regenerate the stubs with `python3 saturn/gen_stubs.py`.
+
+## Run
+
+```sh
+mednafen -sound 1 -ss.cart extram4 saturn/disc/sm64sat.cue
+```
+
+Use `saturn/disc/sm64sat.cue`: it lists the image and the music tracks side by side, as
+Mednafen requires (it refuses paths with a slash in a cue sheet). Mednafen saves command-line
+settings, and `bench.sh` runs it with `-sound 0`: pass `-sound 1` to hear the game again.
+
+Saturn pad to N64 buttons: B and C are A (jump), A is B (punch), X/Y/Z are C-left/up/right,
+L is Z (crouch), R is R, Start is Start; the D-pad (or the 3D pad's stick) moves. With
+Mednafen's default keyboard mapping that is W/A/S/D to move, X or C to jump, Z to punch and
+Enter for Start. Remap in `~/.mednafen/mednafen.cfg` if needed.
+
+## Performance
+
+Frame time in Mednafen (24 fps is 41.7 ms):
+
+| Where | ms / frame |
 |---|---|
-| Game logic (objects, Mario, camera, collision) | ~27 |
-| N64 display list building (`geo_process`) — to be replaced | ~140 |
+| Castle Grounds | 33 – 42 |
+| Castle inside | 40 – 43 |
+| Bob-omb Battlefield, walking | 36 – 38 |
+| Bob-omb Battlefield, wide view | ~49 |
+| Intro, Peach close-up | ~75 |
 
-Budget for 30 fps is 33.3 ms. The intro cutscene plays through (Peach's letter, pipe, Lakitu)
-with input. Note: object animation frames advance inside `geo_process`, so the Saturn renderer
-must keep that step.
+`saturn/bench.sh <frame> [WARP=<frame>] [LEVELWARP=<level>] [PCPROF=1]` builds an unattended
+version (no menus, no audio), runs it to that frame and prints a profile per subsystem.
 
-Mednafen needs `-ss.cart extram4`. On a keyboard without a numpad, remap the pad in
-`~/.mednafen/mednafen.cfg` (e.g. A/B/C → J/K/L).
+## Limitations
 
-Local libyaul patch (exception screen shows a breadcrumb and a stack dump):
-`git -C libyaul apply ../saturn/patches/libyaul-exception-stackdump.patch`, then rebuild libyaul.
-The decomp must be built with `-fno-strict-aliasing` (it type-puns floats as integers).
+- **Sound effects:**
+  - 8–11 kHz, cut to about a second.
+  - The pitch does not follow distance or speed.
+  - A few rare ones are left out (some of Mario's slides).
+- **Music:**
+  - After a jingle, the level music starts again from its beginning.
+  - Entering a level stops the music for about a second while its sound pack loads.
+- **Native meshes:** about 16 KB of free cart are left for them; more levels will need room.
+- **Untested:** the game on real hardware.
