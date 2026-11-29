@@ -104,7 +104,8 @@ static s32 sOrtho;
 static s32 sPerspDrawn; // triangles in perspective were drawn this frame
 // gDPSetScissor box in screen pixels from the center (as XVtx x, y): left, top, right, bottom
 static s32 sScissor[4] = { -SCREEN_HALF_W, -SCREEN_HALF_W * 3 / 4, SCREEN_HALF_W, SCREEN_HALF_W * 3 / 4 };
-static struct XVtx sVtx[26]; // 16 on the N64; G_TRI1 indices are bytes / 10
+#define SVTX_COUNT 26
+static struct XVtx sVtx[SVTX_COUNT]; // 16 on the N64; G_TRI1 indices are bytes / 10
 static u32 sGeometryMode;
 static uintptr_t sTimg;  // last G_SETTIMG address (what G_LOADBLOCK pulls into TMEM)
 static struct TexInfo sTexInfo = { NULL, 0, 0, 0, 0, SAT_TEX_NONE }; // the render tile
@@ -125,10 +126,21 @@ static u32 sTint;                 // SAT_TEX_TINT if it tints them with somethin
 static s32 sTexScaleS = 0x8000 << 12, sTexScaleT = 0x8000 << 12;
 // Lights from gsSPSetLights1: L0 = diffuse color + direction, L1 = ambient color.
 // The diffuse color is kept * 516, so that (k * d) >> 16 is color * d / 127.
-static u32 sLightK[3] = { 255 * 516, 255 * 516, 255 * 516 };
+// (Each light's color and model-space direction are rows of one array: light_vtx() walks them.)
+#define MAX_LIGHTS 3
+static u32 sLightKAll[MAX_LIGHTS][3] = { { 255 * 516, 255 * 516, 255 * 516 } };
+#define sLightK sLightKAll[0]
 static u8 sAmbientCol[3] = { 128, 128, 128 };
 static s32 sLightDir[3] = { 0x28, 0x28, 0x28 }; // view space, as the game gives it
-static s32 sLightModel[3];                         // in model space, length 127 (update_light())
+static s32 sLightModelAll[MAX_LIGHTS][3];
+#define sLightModel sLightModelAll[0] // in model space, length 127 (update_light())
+// More directional lights than SM64's one (gSPNumLights: Goddard's Mario head has them): the
+// second and third, as the first above. The ambient one follows the last (G_MV_L0 + 2n).
+static s32 sNumLights = 1;
+#define sLightKx (sLightKAll + 1)
+#define sLightModelX (sLightModelAll + 1)
+static s32 sLightDirX[MAX_LIGHTS - 1][3];
+static Light_t sLightRaw[8]; // what G_MOVEMEM loaded into each slot
 static s32 sLightDirty = TRUE;
 
 // x and y of an XVtx or a TileCorner as one word, in SatPoly.xy's layout
@@ -203,6 +215,7 @@ static void mtx_mul(XMat4 a, XMat4 b, XMat4 out) {
         }
     }
 }
+
 
 static void update_mvp(void) {
     static const u8 sColumn[3] = { 0, 1, 3 }; // clip x, y, w
@@ -350,13 +363,13 @@ static u32 isqrt(u32 x) {
 // the camera's upper right) goes through the transposed modelview rotation, (M L)_i =
 // sum_j M[i][j] L_j, and is normalized, here to length 127 so that n . L >> 7 (normals have
 // length 127) is 127 cos. Unnormalized, SM64's (40, 40, 40) lit at 54% at most.
-static void update_light(void) {
+static void model_light(const s32 *dir, s32 *out) {
     const s32(*m)[4] = sMvStack[sMvTop];
     s32 l[3], k, big;
     u32 len;
 
     for (k = 0; k < 3; k++) {
-        const s64 sum = (s64) m[k][0] * sLightDir[0] + (s64) m[k][1] * sLightDir[1] + (s64) m[k][2] * sLightDir[2];
+        const s64 sum = (s64) m[k][0] * dir[0] + (s64) m[k][1] * dir[1] + (s64) m[k][2] * dir[2];
 
         l[k] = (s32) (sum >> 8);
     }
@@ -369,19 +382,91 @@ static void update_light(void) {
     }
     len = isqrt((u32) (l[0] * l[0]) + (u32) (l[1] * l[1]) + (u32) (l[2] * l[2]));
     for (k = 0; k < 3; k++) {
-        sLightModel[k] = len != 0 ? hw_div(l[k] * 127, (s32) len) : 0;
+        out[k] = len != 0 ? hw_div(l[k] * 127, (s32) len) : 0;
+    }
+}
+
+static s32 sLightsModelled = 1; // how many lights update_light() last put in model space
+
+static void update_light(void) {
+    s32 i;
+
+    sLightsModelled = sNumLights;
+    model_light(sLightDir, sLightModel);
+    for (i = 1; i < sNumLights; i++) {
+        model_light(sLightDirX[i - 1], sLightModelX[i - 1]);
     }
     sLightDirty = FALSE;
 }
 
-// One vertex: clip coordinates, outcode, screen position, texture coordinates and color
-static inline void xform_vtx(const Vtx *v, struct XVtx *dst, u32 lit, s32 scaleS, s32 scaleT) {
+// The lights as the slots and gSPNumLights have them: directional ones from slot 0, the
+// ambient one after them
+static void set_lights(void) {
+    const Light_t *a = &sLightRaw[sNumLights];
+    s32 i, k, moved = FALSE;
+
+    // Only a new direction needs the lights in model space again (update_light()): materials
+    // (Goddard sets lights for each one) mostly change colors
+    for (k = 0; k < 3; k++) {
+        sLightK[k] = sLightRaw[0].col[k] * 516;
+        moved |= sLightDir[k] != sLightRaw[0].dir[k];
+        sLightDir[k] = sLightRaw[0].dir[k];
+        sAmbientCol[k] = a->col[k];
+    }
+    for (i = 1; i < sNumLights; i++) {
+        for (k = 0; k < 3; k++) {
+            sLightKx[i - 1][k] = sLightRaw[i].col[k] * 516;
+            moved |= sLightDirX[i - 1][k] != sLightRaw[i].dir[k];
+            sLightDirX[i - 1][k] = sLightRaw[i].dir[k];
+        }
+    }
+    if (moved || sNumLights != sLightsModelled) {
+        sLightDirty = TRUE;
+    }
+}
+
+// The diffuse lights on a model-space normal (the light is in model space too, update_light()),
+// plus the ambient one, as 0x00RRGGBB. A leaf out of line: inside the vertex loop its values
+// spilled to the stack, and every store costs a bus write (the SH-2's cache writes through).
+static __attribute__((noinline)) u32 light_vtx(const s8 *nrm) {
+    const s32 nx = nrm[0], ny = nrm[1], nz = nrm[2];
+    const s32 *l = sLightModelAll[0];
+    const s32 *const end = sLightModelAll[sNumLights];
+    const u32 *k = sLightKAll[0];
+    u32 r = sAmbientCol[0], g = sAmbientCol[1], b = sAmbientCol[2];
+
+    do {
+        s32 d = nx * l[0] + ny * l[1] + nz * l[2];
+
+        if (d > 0) {
+            d = (u32) (d << 1) >> 8; // d >> 7
+            if (d > 127) {
+                d = 127;
+            }
+            r += (k[0] * d) >> 16;
+            g += (k[1] * d) >> 16;
+            b += (k[2] * d) >> 16;
+        }
+        l += 3;
+        k += 3;
+    } while (l != end);
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return (r << 16) | (g << 8) | b;
+}
+
+// One vertex: clip coordinates, outcode, screen position, texture coordinates and color.
+// Inlined into the loops that call it, and stores whole words: out, r, g, b as one, x and y as
+// another (every store is a bus write).
+_Static_assert(__builtin_offsetof(struct XVtx, x) == 20 && __builtin_offsetof(struct XVtx, out) == 24 && sizeof(struct XVtx) == 28, "XVtx words");
+static inline __attribute__((always_inline)) void xform_vtx(const Vtx *v, struct XVtx *dst, u32 lit, s32 scaleS, s32 scaleT) {
     const Vtx_t *src = &v->v;
     const s32 *m = sXf[0];
     s32 pos[3];
     const s32 *pv = pos;
     s32 cx, cy, cw, tmp, lim;
-    u32 out = 0;
+    u32 out = 0, rgb;
 
     pos[0] = src->ob[0];
     pos[1] = src->ob[1];
@@ -399,7 +484,6 @@ static inline void xform_vtx(const Vtx *v, struct XVtx *dst, u32 lit, s32 scaleS
     if (cx < -lim) out |= OUT_LEFT;
     if (cy > lim) out |= OUT_TOP;
     if (cy < -lim) out |= OUT_BOTTOM;
-    dst->out = out;
     if (out == 0) {
         // Perspective: start 1/w on the divider now, it runs while the rest is computed
         DIVU_DVSR = cw;
@@ -414,37 +498,15 @@ static inline void xform_vtx(const Vtx *v, struct XVtx *dst, u32 lit, s32 scaleS
     dst->s = mulhi(src->tc[0], scaleS);
     dst->t = mulhi(src->tc[1], scaleT);
     if (lit) {
-        // cn holds a model-space normal; the light is in model space too (update_light())
-        const s8 *nrm = ((const Vtx_tn *) src)->n;
-        s32 d = nrm[0] * sLightModel[0] + nrm[1] * sLightModel[1] + nrm[2] * sLightModel[2];
-
-        u32 r = sAmbientCol[0], g = sAmbientCol[1], b = sAmbientCol[2];
-
-        if (d > 0) {
-            d = (u32) (d << 1) >> 8; // d >> 7
-            if (d > 127) {
-                d = 127;
-            }
-            r += (sLightK[0] * d) >> 16;
-            g += (sLightK[1] * d) >> 16;
-            b += (sLightK[2] * d) >> 16;
-            if (r > 255) r = 255;
-            if (g > 255) g = 255;
-            if (b > 255) b = 255;
-        }
-        dst->r = r;
-        dst->g = g;
-        dst->b = b;
+        rgb = light_vtx(((const Vtx_tn *) src)->n); // cn holds a model-space normal
     } else {
-        dst->r = src->cn[0];
-        dst->g = src->cn[1];
-        dst->b = src->cn[2];
+        rgb = ((u32) src->cn[0] << 16) | ((u32) src->cn[1] << 8) | src->cn[2];
     }
+    *(u32 *) &dst->out = (out << 24) | rgb;
     if (out == 0) {
         const s32 inv = DIVU_DVDNTL;
 
-        dst->x = SCREEN_X(cx, inv);
-        dst->y = SCREEN_Y(cy, inv);
+        *(u32 *) &dst->x = ((u32) SCREEN_X(cx, inv) << 16) | (u16) SCREEN_Y(cy, inv);
     }
 }
 
@@ -558,7 +620,9 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     if (lit && sLightDirty) {
         update_light();
     }
-    if (SAT_VTXCULL && !sOrtho && n >= 3 && (uintptr_t) v >= CART_START && (uintptr_t) v < CART_END) {
+    // Static data only: the bounds are cached by address. Goddard's heap is in the cart while the
+    // title runs, its vertices change every frame, and stale bounds dropped Mario's eyes.
+    if (SAT_VTXCULL && !sOrtho && n >= 3 && !gSatNativeOff && (uintptr_t) v >= CART_START && (uintptr_t) v < CART_END) {
         const s32 side = bound_side(bound_get(v, n));
 
         if (side != 0) {
@@ -2950,7 +3014,7 @@ static s32 ortho_quads(void) {
 
 static void flush_tris(void) {
     // For every vertex, the triangles of the batch that use it, as bits
-    u32 uses[(sizeof(sVtx) / sizeof(sVtx[0]))];
+    u32 uses[SVTX_COUNT];
     u32 bit;
     s32 k;
     const s32 first = sPolyCount;
@@ -2984,7 +3048,7 @@ static void flush_tris(void) {
         sCapFail = TRUE; // more than flat polygons and sprites: stays interpreted
     }
 #endif
-    for (k = 0; k < (s32) (sizeof(sVtx) / sizeof(sVtx[0])); k++) {
+    for (k = 0; k < (s32) SVTX_COUNT; k++) {
         uses[k] = 0;
     }
     for (k = 0, bit = 1; k < sBatchCount; k++, bit <<= 1) {
@@ -3243,7 +3307,7 @@ static void run_dl(const Gfx *dl) {
                 if (SAT_NATIVE && sp == 0 && sMvpDirty && ((w0 >> 16) & 0xFF) == G_DL_PUSH) {
                     update_mvp();
                 }
-                if (SAT_NATIVE && sp == 0 && nat_init() && !sCapActive && !sOrtho && ((w0 >> 16) & 0xFF) == G_DL_PUSH && w1 >= CART_START
+                if (SAT_NATIVE && sp == 0 && !gSatNativeOff && nat_init() && !sCapActive && !sOrtho && ((w0 >> 16) & 0xFF) == G_DL_PUSH && w1 >= CART_START
                     && w1 < CART_END) {
                     struct NatMesh *m = nat_find((const Gfx *) w1, sOtherModeL, TRUE);
 
@@ -3354,6 +3418,13 @@ static void run_dl(const Gfx *dl) {
                                 || d == G_CCMUX_TEXEL1 || aa == G_ACMUX_TEXEL0 || aa == G_ACMUX_TEXEL1
                                 || ab == G_ACMUX_TEXEL0 || ab == G_ACMUX_TEXEL1 || ac == G_ACMUX_TEXEL0
                                 || ac == G_ACMUX_TEXEL1 || ad == G_ACMUX_TEXEL0 || ad == G_ACMUX_TEXEL1;
+                // Highlights ((prim - shade) * texel + shade, G_CC_HILITERGB(A): Goddard's Mario
+                // head) take the texel's coordinates from the normals (G_TEXTURE_GEN), which is not
+                // done here: the shade alone, the face without its shine. Times the texture as
+                // it came, it was black (the shine texture is dark but for its spot).
+                if (a == G_CCMUX_PRIMITIVE && b == G_CCMUX_SHADE && c == G_CCMUX_TEXEL0 && d == G_CCMUX_SHADE) {
+                    sCombineTexel = FALSE;
+                }
                 sCombineShade = a == G_CCMUX_SHADE || b == G_CCMUX_SHADE || c == G_CCMUX_SHADE
                                 || c == G_CCMUX_SHADE_ALPHA || d == G_CCMUX_SHADE;
                 // Texel times the environment or primitive color (G_CC_FADEA: text): (a - 0) * c + 0
@@ -3405,6 +3476,15 @@ static void run_dl(const Gfx *dl) {
                     sBackColor = 0x8000 | ((c >> 1) & 31) << 10 | ((c >> 6) & 31) << 5 | ((c >> 11) & 31);
                 }
                 break;
+            case (u8) G_MOVEWORD:
+                // gSPNumLights (F3D: NUML(n) = (n + 1) * 32 + 0x80000000)
+                if ((w0 & 0xFF) == G_MW_NUMLIGHT) {
+                    s32 n = (s32) (((u32) w1 - 0x80000000u) >> 5) - 1;
+
+                    sNumLights = n < 1 ? 1 : (n > MAX_LIGHTS ? MAX_LIGHTS : n);
+                    set_lights();
+                }
+                break;
             case (u8) G_SETENVCOLOR:
                 sEnvColor = w1;
                 update_flags();
@@ -3418,22 +3498,11 @@ static void run_dl(const Gfx *dl) {
 #if SAT_LOWTEX
                 sCapLights = TRUE;
 #endif
-                const Light_t *l = (const Light_t *) w1;
-                switch ((w0 >> 16) & 0xFF) {
-                    case G_MV_L0:
-                        sLightK[0] = l->col[0] * 516;
-                        sLightK[1] = l->col[1] * 516;
-                        sLightK[2] = l->col[2] * 516;
-                        sLightDir[0] = l->dir[0];
-                        sLightDir[1] = l->dir[1];
-                        sLightDir[2] = l->dir[2];
-                        sLightDirty = TRUE;
-                        break;
-                    case G_MV_L1:
-                        sAmbientCol[0] = l->col[0];
-                        sAmbientCol[1] = l->col[1];
-                        sAmbientCol[2] = l->col[2];
-                        break;
+                const u32 index = (w0 >> 16) & 0xFF;
+
+                if (index >= G_MV_L0 && index <= G_MV_L0 + 14 && !((index - G_MV_L0) & 1)) {
+                    sLightRaw[(index - G_MV_L0) >> 1] = *(const Light_t *) w1;
+                    set_lights();
                 }
                 break;
             }
@@ -3494,7 +3563,11 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     sBackColor = 0;
     sMirrorActive = sMirrorDone = FALSE;
 #if SAT_LOWTEX
-    if (nat_init()) {
+    if (gSatNativeReset) {
+        gSatNativeReset = 0;
+        sNatDone = 0; // carved and cleared again by nat_init()
+    }
+    if (!gSatNativeOff && nat_init()) {
         nat_frame_start();
     }
     {
@@ -3527,6 +3600,10 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     __asm__ volatile("ldc %0, sr" : : "r"(sr) : "t");
 
     sMvTop = 0;
+    if (sNumLights != 1) {
+        sNumLights = 1;
+        set_lights();
+    }
     sGeometryMode = 0;
     sTexInfo.tex = NULL;
     sTextureOn = 0;

@@ -254,6 +254,10 @@ static void _use_pack(const struct SatSfxPack *p);
 #define PACK 0x4000
 static int16_t _sfx_index[10][128];
 static const struct SatSfxPack *_pack; // in the cart now
+static bool _pack_resident;            // ... or already in sound RAM's cache (the title's)
+extern const unsigned char sat_title_sfx_pcm[]; // sm64_title_sfx.c, in the title's overlay
+extern const unsigned int sat_title_sfx_bytes;
+extern const struct SatSfxPack sat_title_pack;
 static int32_t _cache_at[SAT_SFX_PACK_MOST]; // where a pack's sound sits in the cache, or -1
 
 static inline const struct SatSfx *_entry(int s) {
@@ -346,6 +350,7 @@ static void _use_pack(const struct SatSfxPack *p) {
         }
     }
     _pack = p;
+    _pack_resident = false;
     memset(_sfx_index, 0xFF, sizeof(_sfx_index));
     for (i = 0; i < SAT_SFX_PINNED_COUNT; i++) {
         _sfx_index[sat_sfx_pinned[i].bank][sat_sfx_pinned[i].id & 0x7F] = (int16_t) i;
@@ -364,6 +369,43 @@ static void _use_pack(const struct SatSfxPack *p) {
     }
 }
 
+// The title's own sounds, from its overlay (just read into the cart) into sound RAM's cache
+void sat_sfx_title(void) {
+    const uint16_t *src = (const uint16_t *) sat_title_sfx_pcm;
+    uint32_t i;
+
+    if (!_sfx_ready || sat_title_sfx_bytes > CACHE_END - CACHE_BASE) {
+        return;
+    }
+    _use_pack(&sat_title_pack);
+    for (i = 0; i < sat_title_sfx_bytes / 2; i++) {
+        SOUND_RAM[CACHE_BASE / 2 + i] = src[i];
+    }
+    _pack_resident = true;
+}
+
+// The title overlay took the cart: no pack until the next level reads one
+void sat_sfx_forget(void) {
+    static const struct SatSfxPack none = { -2, 0, NULL };
+    uint32_t i;
+
+    if (!_sfx_ready) {
+        return;
+    }
+    for (i = 0; i < VOICES; i++) {
+        if (_voice[i].sfx >= 0 && (_voice[i].sfx & PACK)) {
+            _key_off(i);
+            _voice[i].sfx = -1;
+        }
+    }
+    _pack = &none;
+    _pack_resident = false;
+    memset(_sfx_index, 0xFF, sizeof(_sfx_index));
+    for (i = 0; i < SAT_SFX_PINNED_COUNT; i++) {
+        _sfx_index[sat_sfx_pinned[i].bank][sat_sfx_pinned[i].id & 0x7F] = (int16_t) i;
+    }
+}
+
 // As a level starts (its area's terrain loads, the screen black): its pack, from the CD. The
 // drive stops the music to read it, about a second; the track starts over after.
 void sat_sfx_level(int level) {
@@ -371,7 +413,8 @@ void sat_sfx_level(int level) {
     char name[16];
     uint32_t i;
 
-    if (!_sfx_ready) {
+    // Not while the title's overlay has the cart
+    if (!_sfx_ready || gSatNativeOff) {
         return;
     }
     for (i = 0; i < SAT_SFX_PACKS; i++) {
@@ -414,6 +457,9 @@ static int32_t _sample_at(int s) {
 
     if (!(s & PACK)) {
         return (int32_t) e->offset;
+    }
+    if (_pack_resident) {
+        return (int32_t) (CACHE_BASE + e->offset);
     }
     if (_cache_at[k] >= 0) {
         return _cache_at[k];

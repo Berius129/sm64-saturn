@@ -85,9 +85,14 @@ static u16 *sTriCell, *sRemap, *sRemapStamp, *sLocalTri;
 static struct NatChunk *sTmpChunks;
 extern u8 __cart_end[]; // sm64sat.x
 
+// The title screen's overlay (sat_main.c) takes this cart RAM while it runs: no native meshes
+// then (gSatNativeOff), and they start over after it (gSatNativeReset, at the next frame)
+volatile int gSatNativeOff, gSatNativeReset;
+static s32 sNatDone;
+
 // Carves the buffers out of the free cart RAM. FALSE if they do not fit.
 static s32 nat_init(void) {
-    static s32 done;
+#define done sNatDone
     uintptr_t p = ((uintptr_t) __cart_end + 15) & ~(uintptr_t) 15;
     s32 k;
 
@@ -122,6 +127,7 @@ static s32 nat_init(void) {
     done = 1;
     return TRUE;
 }
+#undef done
 static s32 sCapNV, sCapNT, sCapFail, sCapDepth;
 // What the captured display list set itself: lights (G_MOVEMEM), a texture (G_LOADBLOCK). One
 // that relies on what an earlier list left (shared limbs lit by the parent's lights) cannot be

@@ -125,6 +125,15 @@ void sat_sfx_stop_banks(unsigned int mask);
 void sat_sfx_frame(void);
 void sat_sfx_level(int level); // the level's pack of sounds (reads the CD)
 void sat_music_resume(void);   // after a read from the CD
+void sat_sfx_forget(void);     // the cart lost the level's pack (the title overlay)
+void sat_sfx_title(void);      // the title's sounds, once its overlay is in
+// The title screen's overlay (sat_main.c): read into the cart as the title starts; Goddard's
+// heap after it. sat_title_leave() as the file select starts.
+void sat_title_enter(void);
+void sat_title_leave(void);
+void *sat_title_heap(unsigned int size);
+unsigned int sat_title_heap_room(void);
+extern volatile int gSatNativeOff, gSatNativeReset; // gfx_native.inc
 // sat_main.c: a file of the CD's root into dest (at most max bytes): its size, or -1
 int sat_cd_load(const char *name, void *dest, unsigned int max);
 void sat_music_play(int seq, int loop);

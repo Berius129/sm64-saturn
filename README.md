@@ -7,15 +7,16 @@ Experimental port of Super Mario 64 to the Sega Saturn, built on the
 **No Nintendo or Sega copyrighted material is included.** You need your own
 Super Mario 64 (USA) ROM to extract assets (and to render the music and sound
 effects), and your own Saturn BIOS to run the result in an emulator. Generated
-assets (`cd/*.BIN`, `audio-tracks/`, `disc/`) are kept out of git.
+assets (`cd/*.BIN`, `audio-tracks/`, `disc/`, `src/sm64_title_sfx.c`) are kept out of git.
 
 ## Status
 
 Playable in Mednafen with the 4 MB RAM cartridge:
 
 - **Levels:** Castle Grounds, the castle's inside, Bob-omb Battlefield (all acts).
-- **Menus:** file select and act (star) select from the original game; the title screen
-  (Goddard's Mario head) is skipped.
+- **Title screen:** the logo intro and Goddard's interactive Mario head, then PRESS START. The
+  title is an overlay read from the CD into the cart (`TITLE.BIN`) while it runs.
+- **Menus:** file select and act (star) select from the original game.
 - **Saves:** kept in the Saturn's internal backup RAM (BIOS backup library), file `SM64_SATURN`.
 - **Music:** all 34 sequences, rendered by the game's own audio engine and played as CD audio
   tracks with their loop points. The level music queue, jingles and secondary music follow
@@ -43,6 +44,7 @@ Phases:
 | Display lists | interpreted on the slave SH-2 into VDP1 polygons and sprites (`saturn/src/sm64_gfx.c`); static geometry compiled into native meshes (`gfx_native.inc`) |
 | Graph and matrices | fixed point (`sm64_geo.c`, `sm64_mtx.c`); fast soft-float (`sm64_softfloat.c`) |
 | Collision | per-cell surface cache in the cart (`sm64_surface_collision.c`) |
+| Title screen | `sm64_title.c` (Goddard's heap, fixed-point maths), `sm64sat.x` (`.title` overlay) |
 | Menus, saves | `sm64_menu.c`, `sm64_entry.c`, `sm64_ultra.c` (EEPROM → backup RAM) |
 | Music | `saturn/audio/build_music.sh` + `render.c` (host renderer), `sat_audio.c`, `sm64_audio.c` |
 | Sound effects | `saturn/audio/build_sfx.py` + `sfx_usage.py` (which sounds each level needs), `sat_audio.c` |
@@ -95,7 +97,7 @@ source yaul.env
 saturn/gen_assets.sh                # decomp assets (textures, text, level headers)
 saturn/build_objs.sh                # decomp + port sources into saturn/obj/libsm64.a
 saturn/audio/build_music.sh         # music: saturn/audio-tracks/ (~290 MB of CD audio)
-python3 saturn/audio/build_sfx.py   # sound effects: saturn/cd/SFXP.BIN, SFX_nn.BIN
+python3 saturn/audio/build_sfx.py   # sound effects: saturn/cd/SFXP.BIN, SFX_nn.BIN, src/sm64_title_sfx.c
 (cd saturn && gmake)                # saturn/sm64sat.iso and saturn/disc/sm64sat.cue
 ```
 
@@ -129,6 +131,7 @@ Frame time in Mednafen (24 fps is 41.7 ms):
 | Bob-omb Battlefield, walking | 36 – 38 |
 | Bob-omb Battlefield, wide view | ~49 |
 | Intro, Peach close-up | ~75 |
+| Title screen, Mario's head | ~133 |
 
 `saturn/bench.sh <frame> [WARP=<frame>] [LEVELWARP=<level>] [PCPROF=1]` builds an unattended
 version (no menus, no audio), runs it to that frame and prints a profile per subsystem.
@@ -142,5 +145,7 @@ version (no menus, no audio), runs it to that frame and prints a profile per sub
 - **Music:**
   - After a jingle, the level music starts again from its beginning.
   - Entering a level stops the music for about a second while its sound pack loads.
+- **Title screen:** about 7 fps. Goddard's head is ~3100 vertices a frame for the slave, and
+  its skin simulation (soft float) takes most of the master's frame.
 - **Native meshes:** about 16 KB of free cart are left for them; more levels will need room.
 - **Untested:** the game on real hardware.

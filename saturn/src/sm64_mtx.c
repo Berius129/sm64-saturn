@@ -290,3 +290,62 @@ void sm64_guMtxF2L(float mf[4][4], MtxL *m) {
         m2[i] = ((u32) t1 << 16) | (t2 & 0xFFFF);
     }
 }
+
+// ---- Goddard's matrix math (the title's Mario head, sm64_title.c) ----
+// gd_mult_mat4f and gd_rotate_and_translate_vec3f took 60 of the head's 150 ms a frame in
+// soft-float. Its matrices are affine (last column 0, 0, 0, 1): the product is SM64's, in fixed
+// point above; anything else stays with Goddard's own (FALSE).
+int sat_gd_mult_mat4f(const float a[4][4], const float b[4][4], float dst[4][4]) {
+    const u32 *ua = (const u32 *) a, *ub = (const u32 *) b;
+
+    if ((ua[3] | ua[7] | ua[11] | ub[3] | ub[7] | ub[11]) != 0 || ua[15] != 0x3F800000u || ub[15] != 0x3F800000u) {
+        return 0;
+    }
+    sm64_mtxf_mul(dst, (float(*)[4]) a, (float(*)[4]) b);
+    return 1;
+}
+
+// vec = vec * the 3x3 part + the translation: the matrix as 8.24 (and 16.16 for the
+// translation), kept for the next vertex (the same matrix moves many in a row), the vector as
+// 16.16. FALSE when something does not fit.
+int sat_gd_rotate_translate(float vec[3], const float m[4][4]) {
+    static u32 key[12];
+    static const void *keyPtr;
+    static s32 fm[3][3], ft[3], ok;
+    const u32 *um = (const u32 *) m, *uv = (const u32 *) vec;
+    s32 v[3], i, j;
+
+    if (keyPtr != m || key[0] != um[0] || key[1] != um[1] || key[2] != um[2] || key[3] != um[4] || key[4] != um[5]
+        || key[5] != um[6] || key[6] != um[8] || key[7] != um[9] || key[8] != um[10] || key[9] != um[12]
+        || key[10] != um[13] || key[11] != um[14]) {
+        keyPtr = m;
+        ok = 1;
+        for (i = 0; i < 3; i++) {
+            for (j = 0; j < 3; j++) {
+                key[i * 3 + j] = um[i * 4 + j];
+                ok &= fix_ok(um[i * 4 + j], 24, &fm[i][j]);
+            }
+            key[9 + i] = um[12 + i];
+            ok &= fix_ok(um[12 + i], 16, &ft[i]);
+        }
+    }
+    if (!ok || !fix_ok(uv[0], 16, &v[0]) || !fix_ok(uv[1], 16, &v[1]) || !fix_ok(uv[2], 16, &v[2])) {
+        return 0;
+    }
+    {
+        s32 r[3];
+
+        for (j = 0; j < 3; j++) {
+            const s64 x = (((s64) v[0] * fm[0][j] + (s64) v[1] * fm[1][j] + (s64) v[2] * fm[2][j]) >> 24) + ft[j];
+
+            if (x != (s32) x) {
+                return 0;
+            }
+            r[j] = (s32) x;
+        }
+        vec[0] = fix_to_float(r[0], 16);
+        vec[1] = fix_to_float(r[1], 16);
+        vec[2] = fix_to_float(r[2], 16);
+    }
+    return 1;
+}

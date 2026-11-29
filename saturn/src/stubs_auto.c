@@ -4,14 +4,6 @@ int audio_init(void) { return 0; }
 int audio_set_sound_mode(void) { return 0; }
 int create_next_audio_frame_task(void) { return 0; }
 int fade_volume_scale(void) { return 0; }
-int gd_add_to_heap(void) { return 0; }
-int gd_copy_p1_contpad(void) { return 0; }
-int gd_sfx_to_play(void) { return 0; }
-int gd_vblank(void) { return 0; }
-int gdm_gettestdl(void) { return 0; }
-int gdm_init(void) { return 0; }
-int gdm_maketestdl(void) { return 0; }
-int gdm_setup(void) { return 0; }
 int sound_init(void) { return 0; }
 
 const unsigned int NAN = 0x7FC00000;
@@ -400,25 +392,21 @@ const unsigned int level_cotmc_entry[2] = { 0x11080000u | 9, (unsigned int) sat_
 const unsigned int level_ddd_entry[2] = { 0x11080000u | 10, (unsigned int) sat_stub_script };
 const unsigned int level_ending_entry[2] = { 0x11080000u | 11, (unsigned int) sat_stub_script };
 const unsigned int level_hmc_entry[2] = { 0x11080000u | 12, (unsigned int) sat_stub_script };
-const unsigned int level_intro_entry_4[2] = { 0x11080000u | 13, (unsigned int) sat_stub_script };
-const unsigned int level_intro_mario_head_dizzy[2] = { 0x11080000u | 14, (unsigned int) sat_stub_script };
-const unsigned int level_intro_mario_head_regular[2] = { 0x11080000u | 15, (unsigned int) sat_stub_script };
-const unsigned int level_intro_splash_screen[2] = { 0x11080000u | 16, (unsigned int) sat_stub_script };
-const unsigned int level_jrb_entry[2] = { 0x11080000u | 17, (unsigned int) sat_stub_script };
-const unsigned int level_lll_entry[2] = { 0x11080000u | 18, (unsigned int) sat_stub_script };
-const unsigned int level_pss_entry[2] = { 0x11080000u | 19, (unsigned int) sat_stub_script };
-const unsigned int level_rr_entry[2] = { 0x11080000u | 20, (unsigned int) sat_stub_script };
-const unsigned int level_sa_entry[2] = { 0x11080000u | 21, (unsigned int) sat_stub_script };
-const unsigned int level_sl_entry[2] = { 0x11080000u | 22, (unsigned int) sat_stub_script };
-const unsigned int level_ssl_entry[2] = { 0x11080000u | 23, (unsigned int) sat_stub_script };
-const unsigned int level_thi_entry[2] = { 0x11080000u | 24, (unsigned int) sat_stub_script };
-const unsigned int level_totwc_entry[2] = { 0x11080000u | 25, (unsigned int) sat_stub_script };
-const unsigned int level_ttc_entry[2] = { 0x11080000u | 26, (unsigned int) sat_stub_script };
-const unsigned int level_ttm_entry[2] = { 0x11080000u | 27, (unsigned int) sat_stub_script };
-const unsigned int level_vcutm_entry[2] = { 0x11080000u | 28, (unsigned int) sat_stub_script };
-const unsigned int level_wdw_entry[2] = { 0x11080000u | 29, (unsigned int) sat_stub_script };
-const unsigned int level_wf_entry[2] = { 0x11080000u | 30, (unsigned int) sat_stub_script };
-const unsigned int level_wmotr_entry[2] = { 0x11080000u | 31, (unsigned int) sat_stub_script };
+const unsigned int level_jrb_entry[2] = { 0x11080000u | 13, (unsigned int) sat_stub_script };
+const unsigned int level_lll_entry[2] = { 0x11080000u | 14, (unsigned int) sat_stub_script };
+const unsigned int level_pss_entry[2] = { 0x11080000u | 15, (unsigned int) sat_stub_script };
+const unsigned int level_rr_entry[2] = { 0x11080000u | 16, (unsigned int) sat_stub_script };
+const unsigned int level_sa_entry[2] = { 0x11080000u | 17, (unsigned int) sat_stub_script };
+const unsigned int level_sl_entry[2] = { 0x11080000u | 18, (unsigned int) sat_stub_script };
+const unsigned int level_ssl_entry[2] = { 0x11080000u | 19, (unsigned int) sat_stub_script };
+const unsigned int level_thi_entry[2] = { 0x11080000u | 20, (unsigned int) sat_stub_script };
+const unsigned int level_totwc_entry[2] = { 0x11080000u | 21, (unsigned int) sat_stub_script };
+const unsigned int level_ttc_entry[2] = { 0x11080000u | 22, (unsigned int) sat_stub_script };
+const unsigned int level_ttm_entry[2] = { 0x11080000u | 23, (unsigned int) sat_stub_script };
+const unsigned int level_vcutm_entry[2] = { 0x11080000u | 24, (unsigned int) sat_stub_script };
+const unsigned int level_wdw_entry[2] = { 0x11080000u | 25, (unsigned int) sat_stub_script };
+const unsigned int level_wf_entry[2] = { 0x11080000u | 26, (unsigned int) sat_stub_script };
+const unsigned int level_wmotr_entry[2] = { 0x11080000u | 27, (unsigned int) sat_stub_script };
 const char *const sat_stub_names[] = {
     "level_bbh_entry",
     "level_bitdw_entry",
@@ -433,10 +421,6 @@ const char *const sat_stub_names[] = {
     "level_ddd_entry",
     "level_ending_entry",
     "level_hmc_entry",
-    "level_intro_entry_4",
-    "level_intro_mario_head_dizzy",
-    "level_intro_mario_head_regular",
-    "level_intro_splash_screen",
     "level_jrb_entry",
     "level_lll_entry",
     "level_pss_entry",

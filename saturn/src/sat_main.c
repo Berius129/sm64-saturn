@@ -83,7 +83,12 @@ const unsigned int sat_debug_warp_frame = SAT_WARP_FRAME;
 const unsigned int sat_debug_level = SAT_WARP_LEVEL; // LEVELWARP=<level number>, with WARP=<frame>
 // Unattended runs (bench.sh) skip the file and act selectors: no one is there to press A,
 // and frame numbers stay comparable with older runs (sm64_entry.c, sm64_menu.c)
-const unsigned int sat_skip_menus = SAT_AUTOPLAY;
+#ifndef SAT_TITLE_BENCH
+#define SAT_TITLE_BENCH 0
+#endif
+// TITLEBENCH=1: an unattended run that stays on the title screen (to profile it)
+const unsigned int sat_skip_menus = SAT_AUTOPLAY && !SAT_TITLE_BENCH;
+static bool _title_in; // the title's overlay is in the cart (sat_title_enter())
 // Test builds (HEALTH=<0x100..0x880>): Mario's health held there, so the power meter shows
 #ifndef SAT_DEBUG_HEALTH
 #define SAT_DEBUG_HEALTH 0
@@ -1088,6 +1093,47 @@ int sat_cd_load(const char *name, void *dest, unsigned int max) {
         }
     }
     return -1;
+}
+
+// ---- The title screen's overlay (sm64_title.c, sm64sat.x .title) ----
+extern uint8_t __title_start[], __title_end[];
+
+void sat_title_enter(void) {
+    if (sat_skip_menus) {
+        return;
+    }
+    // The slave may still be drawing the last frame, native meshes and all
+    _slave_wait();
+    gSatNativeOff = 1;
+    sat_sfx_forget();
+    if (sat_cd_load("TITLE.BIN", __title_start, (unsigned int) (__title_end - __title_start)) < 0) {
+        _halt("no se pudo leer TITLE.BIN");
+    }
+    _title_in = true;
+    sat_sfx_title();
+    sat_music_resume();
+}
+
+void sat_title_leave(void) {
+    if (!_title_in) {
+        return;
+    }
+    _title_in = false;
+    _slave_wait();
+    gSatNativeReset = 1;
+    gSatNativeOff = 0;
+}
+
+// Goddard's heap: the cart from the overlay's end to the cart's (sm64_title.c caps its size)
+void *sat_title_heap(unsigned int size) {
+    (void) size;
+    return (void *) (((uintptr_t) __title_end + 15) & ~(uintptr_t) 15);
+}
+
+unsigned int sat_title_heap_room(void) {
+    const void *heap = sat_title_heap(0);
+
+    return 0x02800000u - (unsigned int) (uintptr_t) heap;
 }
 
 static void _load_cart_data(void) {

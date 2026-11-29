@@ -38,8 +38,8 @@ SECTIONS
      PROVIDE (___cart_actors_start = .); /* characters' models: sm64_gfx.c keep_face_texture() */
      *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)
      PROVIDE (___cart_actors_end = .);
-     *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
-     *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
+     EXCLUDE_FILE (*libsm64.a:levels_intro_*.o) *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
+     EXCLUDE_FILE (*libsm64.a:bin_title_screen_bg.o *libsm64.a:bin_debug_level_select.o) *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
      *(.cart.symtab) /* PCPROF builds only (sat_main.c) */
      /* Object behaviors: most belong to levels not ported yet, and HWRAM ran out when the
       * castle's inside came in. Run from the cart, through the cache. */
@@ -48,6 +48,23 @@ SECTIONS
      *libsm64.a:src_game_obj_behaviors_2.o(.text .text.*)
      . = ALIGN (2048);
      PROVIDE (___cart_end = .);
+  } > cart
+
+  /* The title screen (the intro level, Goddard's Mario head, title_screen.c, intro_geo.c):
+   * an overlay, only there while the title runs. sat_main.c reads TITLE.BIN here then, over
+   * the native meshes and the level's sound pack, which start over after it. */
+  .title (COPY) :
+  {
+     PROVIDE (___title_start = .);
+     *libsm64.a:src_goddard_*.o(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
+     *libsm64.a:src_menu_title_screen.o(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
+     *libsm64.a:src_menu_intro_geo.o(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
+     *libsm64.a:levels_intro_*.o(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
+     *libsm64.a:bin_title_screen_bg.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_debug_level_select.o(.rodata .rodata.* .data .data.*)
+     *(.title_data) /* the title's sound samples (sm64_title_sfx.c) */
+     . = ALIGN (16);
+     PROVIDE (___title_end = .);
   } > cart
 
   /* Big zero-initialized buffers that never go through SCU DMA. The decomp's main memory

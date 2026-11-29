@@ -133,14 +133,6 @@ flower_bubbles_textures_ptr_0B002008
 flying_carpet_static_vertex_data
 fwoosh_geo
 gAudioRandom
-gd_add_to_heap
-gd_copy_p1_contpad
-gd_sfx_to_play
-gd_vblank
-gdm_gettestdl
-gdm_init
-gdm_maketestdl
-gdm_setup
 haunted_cage_geo
 haunted_chair_geo
 heave_ho_geo
@@ -184,10 +176,6 @@ level_cotmc_entry
 level_ddd_entry
 level_ending_entry
 level_hmc_entry
-level_intro_entry_4
-level_intro_mario_head_dizzy
-level_intro_mario_head_regular
-level_intro_splash_screen
 level_jrb_entry
 level_lll_entry
 level_pss_entry

@@ -23,7 +23,11 @@
 #include "make_const_nonconst.h"
 #include "levels/menu/header.h"
 
+s32 sat_title_leave_script(s16 arg, s32 reg); // sm64_title.c
+
 const LevelScript level_main_menu_entry_1[] = {
+    // The title's overlay is done with: the cart is the native meshes' and the sounds' again
+    CALL(/*arg*/ 0, /*func*/ sat_title_leave_script),
     INIT_LEVEL(),
     LOAD_MIO0(/*seg*/ 0x07, _menu_segment_7SegmentRomStart, _menu_segment_7SegmentRomEnd),
     LOAD_RAW (/*seg*/ 0x13, _behaviorSegmentRomStart, _behaviorSegmentRomEnd),

@@ -226,3 +226,8 @@ void osMapTLB(UNUSED s32 index, UNUSED OSPageMask pm, UNUSED void *vaddr, UNUSED
 }
 void osUnmapTLBAll(void) {
 }
+
+// Goddard's display lists take "physical" addresses: there is one address space here
+u32 osVirtualToPhysical(void *addr) {
+    return (u32) (uintptr_t) addr;
+}

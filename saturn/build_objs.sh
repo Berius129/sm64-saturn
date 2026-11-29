@@ -17,7 +17,7 @@ CFLAGS=(-c -Os -m2 -fsigned-char -fno-strict-aliasing -std=gnu90 -nostdinc -fno-
 
 # profiler.c is replaced by saturn/src/sm64_profile.c, rendering_graph_node.c by sm64_geo.c,
 # shadow.c by sm64_shadow.c
-LOGIC=$(find src/engine src/game -name '*.c' ! -name '*.inc.c' ! -name profiler.c ! -name rendering_graph_node.c ! -name shadow.c ! -name object_collision.c ! -name surface_collision.c | sort)
+LOGIC=$(find src/engine src/game src/goddard -name '*.c' ! -name '*.inc.c' ! -name profiler.c ! -name rendering_graph_node.c ! -name shadow.c ! -name object_collision.c ! -name surface_collision.c | sort)
 # libultra pieces that are plain C
 ULTRA="lib/src/guMtxF2L.c lib/src/guNormalize.c lib/src/guOrthoF.c lib/src/guPerspectiveF.c
   lib/src/guRotateF.c lib/src/guScaleF.c lib/src/guTranslateF.c"
@@ -28,6 +28,8 @@ DATA="data/behavior_data.c levels/scripts.c
   levels/castle_grounds/leveldata.c levels/castle_grounds/script.c levels/castle_grounds/geo.c
   levels/castle_inside/leveldata.c levels/castle_inside/script.c levels/castle_inside/geo.c
   levels/menu/leveldata.c levels/menu/geo.c src/menu/file_select.c src/menu/star_select.c
+  levels/intro/leveldata.c levels/intro/geo.c levels/intro/script.c src/menu/title_screen.c src/menu/intro_geo.c
+  bin/title_screen_bg.c bin/debug_level_select.c
   levels/bob/leveldata.c levels/bob/script.c levels/bob/geo.c bin/generic.c
   actors/group3.c actors/group3_geo.c actors/group14.c actors/group14_geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
