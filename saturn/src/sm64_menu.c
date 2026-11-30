@@ -24,6 +24,7 @@
 #include "levels/menu/header.h"
 
 s32 sat_title_leave_script(s16 arg, s32 reg); // sm64_title.c
+void sat_level_bank(int level);              // sat_main.c
 
 const LevelScript level_main_menu_entry_1[] = {
     // The title's overlay is done with: the cart is the native meshes' and the sounds' again
@@ -93,8 +94,15 @@ static const LevelScript sat_menu_auto_act[] = {
     EXIT(),
 };
 
+// The level's bank (sat_main.c): read before anything of the level is
+static s32 sat_level_bank_script(UNUSED s16 arg, s32 reg) {
+    sat_level_bank(gCurrLevelNum);
+    return reg;
+}
+
 const LevelScript level_main_menu_entry_2[] = {
     CALL(/*arg*/ 0, /*func*/ lvl_set_current_level),
+    CALL(/*arg*/ 0, /*func*/ sat_level_bank_script),
     JUMP_IF(/*op*/ OP_EQ, /*arg*/ 0, sat_menu_no_act),
     CALL(/*arg*/ 0, /*func*/ sat_menus_skipped),
     JUMP_IF(/*op*/ OP_EQ, /*arg*/ 1, sat_menu_auto_act),

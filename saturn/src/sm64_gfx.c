@@ -1845,8 +1845,21 @@ static void split_tri(const struct XVtx *v0, const struct XVtx *v1, const struct
 // such textures (the castle's ornaments) stays in the average color, and compiled.
 extern u8 __cart_actors_start[], __cart_actors_end[];
 static uintptr_t sTopDl; // the display list the master list called last
+// The level bank's actors (sm64sat.x: first in each bank), set by sm64_gfx_bank_changed()
+static uintptr_t sBankActorsStart, sBankActorsEnd;
 static inline s32 actor_dl(void) {
-    return sTopDl >= (uintptr_t) __cart_actors_start && sTopDl < (uintptr_t) __cart_actors_end;
+    return (sTopDl >= (uintptr_t) __cart_actors_start && sTopDl < (uintptr_t) __cart_actors_end)
+           || (sTopDl >= sBankActorsStart && sTopDl < sBankActorsEnd);
+}
+
+// A level bank came in (sat_main.c), with the slave idle: what was cached by address belonged
+// to the last level's data
+void sm64_gfx_bank_changed(const void *start, const void *actors_end) {
+    sBankActorsStart = (uintptr_t) start;
+    sBankActorsEnd = (uintptr_t) actors_end;
+    bzero(sAvgCache, sizeof(sAvgCache));
+    bzero(sRims, sizeof(sRims));
+    bzero(sBounds, sizeof(sBounds));
 }
 static inline s32 keep_face_texture(void) {
     return sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING) && sTexInfo.w * sTexInfo.h <= 32 * 32

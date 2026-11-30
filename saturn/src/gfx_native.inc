@@ -83,7 +83,7 @@ static struct CapTri *sCapTri;
 // nat_build() scratch
 static u16 *sTriCell, *sRemap, *sRemapStamp, *sLocalTri;
 static struct NatChunk *sTmpChunks;
-extern u8 __cart_end[]; // sm64sat.x
+extern u8 __banks_end[]; // sm64sat.x: past the level banks
 
 // The title screen's overlay (sat_main.c) takes this cart RAM while it runs: no native meshes
 // then (gSatNativeOff), and they start over after it (gSatNativeReset, at the next frame)
@@ -93,7 +93,7 @@ static s32 sNatDone;
 // Carves the buffers out of the free cart RAM. FALSE if they do not fit.
 static s32 nat_init(void) {
 #define done sNatDone
-    uintptr_t p = ((uintptr_t) __cart_end + 15) & ~(uintptr_t) 15;
+    uintptr_t p = ((uintptr_t) __banks_end + 15) & ~(uintptr_t) 15;
     s32 k;
 
 #define NAT_CARVE(var, type, count)                                                                \

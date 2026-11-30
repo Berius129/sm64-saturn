@@ -13,7 +13,8 @@ assets (`cd/*.BIN`, `audio-tracks/`, `disc/`, `src/sm64_title_sfx.c`) are kept o
 
 Playable in Mednafen with the 4 MB RAM cartridge:
 
-- **Levels:** Castle Grounds, the castle's inside, Bob-omb Battlefield (all acts).
+- **Levels:** Castle Grounds, the castle's inside, Bob-omb Battlefield and Whomp's Fortress
+  (all acts).
 - **Title screen:** the logo intro and Goddard's interactive Mario head, then PRESS START. The
   title is an overlay read from the CD into the cart (`TITLE.BIN`) while it runs.
 - **Menus:** file select and act (star) select from the original game.
@@ -49,9 +50,16 @@ Phases:
 | Music | `saturn/audio/build_music.sh` + `render.c` (host renderer), `sat_audio.c`, `sm64_audio.c` |
 | Sound effects | `saturn/audio/build_sfx.py` + `sfx_usage.py` (which sounds each level needs), `sat_audio.c` |
 
-Memory: HWRAM holds code and hot data, LWRAM the game's main pool, the 4 MB cart the level and
-actor data (`CART.BIN`), native meshes, the surface cache and the level's sound pack. Sound
-RAM (512 KB) holds the resident sound effects and a cache for the level's.
+Memory: HWRAM holds code and hot data, LWRAM the game's main pool, the 4 MB cart the shared
+data (`CART.BIN`: Mario, common objects, animations), one level bank, native meshes, the surface
+cache and the level's sound pack. Sound RAM (512 KB) holds the resident sound effects and a
+cache for the level's.
+
+Level banks: each level's own data (geometry, textures, skybox, the actors only it uses) is
+linked at the same cart address (`sm64sat.x`, `.bank_*`) and read from the CD as the level
+starts (`BCASTLE.BIN` for the grounds and the castle's inside, `BBOB.BIN`, `BWF.BIN`;
+`sat_level_bank()` in `sat_main.c`). A new level costs CD space, not cart RAM. To add one, give
+it a `.bank_*` section, a rule in the `Makefile` and an entry in `_banks[]`.
 
 ## Layout
 
@@ -130,6 +138,7 @@ Frame time in Mednafen (24 fps is 41.7 ms):
 | Castle inside | 40 – 43 |
 | Bob-omb Battlefield, walking | 36 – 38 |
 | Bob-omb Battlefield, wide view | ~49 |
+| Whomp's Fortress, start | ~17 |
 | Intro, Peach close-up | ~75 |
 | Title screen, Mario's head | ~133 |
 
@@ -147,5 +156,6 @@ version (no menus, no audio), runs it to that frame and prints a profile per sub
   - Entering a level stops the music for about a second while its sound pack loads.
 - **Title screen:** about 7 fps. Goddard's head is ~3100 vertices a frame for the slave, and
   its skin simulation (soft float) takes most of the master's frame.
-- **Native meshes:** about 16 KB of free cart are left for them; more levels will need room.
+- **Level banks:** the biggest is the castle's (~670 KB); entering a course or coming back to
+  the castle reads its bank from the CD (about a second more of black screen).
 - **Untested:** the game on real hardware.

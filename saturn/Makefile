@@ -35,9 +35,10 @@ THUMB_Y?= 0
 DLDUMP?= 0
 LEVELWARP?= 0
 TITLEBENCH?= 0
+HUD?= 1
 SH_CFLAGS+= -Os -g -I$(THIS_ROOT)/src -DSAT_AUTOPLAY=$(AUTOPLAY) -DSAT_DEBUG_TEXT=$(DEBUG_TEXT) \
 	-DSAT_PROFILE_TEXT=$(PROFILE) -DSAT_BENCH_FRAME=$(BENCH) -DSAT_PCPROF=$(PCPROF) -DSAT_WARP_FRAME=$(WARP) \
-	-DSAT_DEBUG_HEALTH=$(HEALTH) -DSAT_THUMB_X=$(THUMB_X) -DSAT_THUMB_Y=$(THUMB_Y) -DSAT_DLDUMP=$(DLDUMP) -DSAT_WARP_LEVEL=$(LEVELWARP) -DSAT_TITLE_BENCH=$(TITLEBENCH)
+	-DSAT_DEBUG_HEALTH=$(HEALTH) -DSAT_THUMB_X=$(THUMB_X) -DSAT_THUMB_Y=$(THUMB_Y) -DSAT_DLDUMP=$(DLDUMP) -DSAT_WARP_LEVEL=$(LEVELWARP) -DSAT_TITLE_BENCH=$(TITLEBENCH) -DSAT_HUD=$(HUD)
 PROFILE_WRAPS:= update_objects execute_mario_action update_camera find_floor find_wall_collisions \
 	find_ceil load_object_collision_model geo_process_root \
 	mtxf_mul guMtxF2L mtxf_rotate_zxy_and_translate
@@ -72,7 +73,20 @@ cd/TITLE.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
 	$(ECHO)mkdir -p cd
 	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .title=alloc,load,contents -j .title $< $@
 
-pre-build-iso: cd/CART.BIN cd/TITLE.BIN
+# Level banks (sm64sat.x .bank_*), read by sat_main.c as a level starts
+cd/BCASTLE.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
+	$(ECHO)mkdir -p cd
+	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .bank_castle=alloc,load,contents -j .bank_castle $< $@
+
+cd/BBOB.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
+	$(ECHO)mkdir -p cd
+	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .bank_bob=alloc,load,contents -j .bank_bob $< $@
+
+cd/BWF.BIN: $(SH_BUILD_PATH)/$(SH_PROGRAM).elf
+	$(ECHO)mkdir -p cd
+	$(ECHO)$(SH_OBJCOPY) -O binary --set-section-flags .bank_wf=alloc,load,contents -j .bank_wf $< $@
+
+pre-build-iso: cd/CART.BIN cd/TITLE.BIN cd/BCASTLE.BIN cd/BBOB.BIN cd/BWF.BIN
 
 # disc/sm64sat.cue: the disc as Mednafen opens it. libyaul's cue names the music tracks as
 # audio-tracks/NN.bin, and Mednafen refuses paths with a slash in a cue sheet: here the image

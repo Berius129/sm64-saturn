@@ -85,7 +85,6 @@ unsigned char bub_geo[64] __attribute__((aligned(8)));
 unsigned char bub_seg6_anims_06012354[64] __attribute__((aligned(8)));
 unsigned char bubba_geo[64] __attribute__((aligned(8)));
 unsigned char bubble_ptr_0B006848[64] __attribute__((aligned(8)));
-unsigned char bullet_bill_geo[64] __attribute__((aligned(8)));
 unsigned char bully_boss_geo[64] __attribute__((aligned(8)));
 unsigned char bully_geo[64] __attribute__((aligned(8)));
 unsigned char bully_seg5_anims_0500470C[64] __attribute__((aligned(8)));
@@ -107,7 +106,6 @@ unsigned char chilly_chief_geo[64] __attribute__((aligned(8)));
 unsigned char chilly_chief_seg6_anims_06003994[64] __attribute__((aligned(8)));
 unsigned char clam_shell_geo[64] __attribute__((aligned(8)));
 unsigned char clam_shell_seg5_anims_05001744[64] __attribute__((aligned(8)));
-unsigned char cloud_floor_skybox_ptrlist[64] __attribute__((aligned(8)));
 unsigned char clouds_skybox_ptrlist[64] __attribute__((aligned(8)));
 unsigned char cotmc_dl_water[64] __attribute__((aligned(8)));
 unsigned char cotmc_dl_water_begin[64] __attribute__((aligned(8)));
@@ -139,8 +137,6 @@ unsigned char fwoosh_geo[64] __attribute__((aligned(8)));
 unsigned int gAudioRandom;
 unsigned char haunted_cage_geo[64] __attribute__((aligned(8)));
 unsigned char haunted_chair_geo[64] __attribute__((aligned(8)));
-unsigned char heave_ho_geo[64] __attribute__((aligned(8)));
-unsigned char heave_ho_seg5_anims_0501534C[64] __attribute__((aligned(8)));
 unsigned char hmc_movtex_dorrie_pool_water[64] __attribute__((aligned(8)));
 unsigned char hmc_movtex_toxic_maze_mist[64] __attribute__((aligned(8)));
 unsigned char hmc_seg7_collision_0702B65C[64] __attribute__((aligned(8)));
@@ -148,8 +144,6 @@ unsigned char hmc_seg7_collision_controllable_platform[64] __attribute__((aligne
 unsigned char hmc_seg7_collision_controllable_platform_sub[64] __attribute__((aligned(8)));
 unsigned char hmc_seg7_collision_elevator[64] __attribute__((aligned(8)));
 unsigned char hmc_seg7_trajectory_0702B86C[64] __attribute__((aligned(8)));
-unsigned char hoot_geo[64] __attribute__((aligned(8)));
-unsigned char hoot_seg5_anims_05005768[64] __attribute__((aligned(8)));
 unsigned char invisible_bowser_accessory_geo[64] __attribute__((aligned(8)));
 unsigned char jrb_movtex_initial_mist[64] __attribute__((aligned(8)));
 unsigned char jrb_movtex_sunken_ship_water[64] __attribute__((aligned(8)));
@@ -295,9 +289,6 @@ unsigned char thi_movtex_area1_water[64] __attribute__((aligned(8)));
 unsigned char thi_movtex_area2_water[64] __attribute__((aligned(8)));
 unsigned char thi_seg7_collision_top_trap[64] __attribute__((aligned(8)));
 unsigned char thi_seg7_trajectory_koopa[64] __attribute__((aligned(8)));
-unsigned char thwomp_geo[64] __attribute__((aligned(8)));
-unsigned char thwomp_seg5_collision_0500B7D0[64] __attribute__((aligned(8)));
-unsigned char thwomp_seg5_collision_0500B92C[64] __attribute__((aligned(8)));
 unsigned char tiny_bubble_dl_0B006A50[64] __attribute__((aligned(8)));
 unsigned char tiny_bubble_dl_0B006AB0[64] __attribute__((aligned(8)));
 unsigned char tiny_bubble_dl_0B006CD8[64] __attribute__((aligned(8)));
@@ -356,27 +347,11 @@ unsigned char wdw_seg7_collision_express_elevator_platform[64] __attribute__((al
 unsigned char wdw_seg7_collision_rect_floating_platform[64] __attribute__((aligned(8)));
 unsigned char wdw_seg7_collision_square_floating_platform[64] __attribute__((aligned(8)));
 unsigned char wdw_skybox_ptrlist[64] __attribute__((aligned(8)));
-unsigned char wf_movtex_water[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_breakable_wall[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_breakable_wall_2[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_bullet_bill_cannon[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_clocklike_rotation[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_kickable_board[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_large_bomp[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_platform[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_rotating_platform[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_sliding_brick_platform[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_small_bomp[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_tower[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_tower_door[64] __attribute__((aligned(8)));
-unsigned char wf_seg7_collision_tumbling_bridge[64] __attribute__((aligned(8)));
 unsigned char whirlpool_seg5_dl_05013CB8[64] __attribute__((aligned(8)));
 unsigned char wiggler_body_geo[64] __attribute__((aligned(8)));
 unsigned char wiggler_head_geo[64] __attribute__((aligned(8)));
 unsigned char wiggler_seg5_anims_0500C874[64] __attribute__((aligned(8)));
 unsigned char wiggler_seg5_anims_0500EC8C[64] __attribute__((aligned(8)));
-unsigned char yellow_sphere_geo[64] __attribute__((aligned(8)));
-unsigned char yoshi_egg_geo[64] __attribute__((aligned(8)));
 
 int sat_stub_script(short arg, int reg);
 const unsigned int level_bbh_entry[2] = { 0x11080000u | 0, (unsigned int) sat_stub_script };
@@ -405,8 +380,7 @@ const unsigned int level_ttc_entry[2] = { 0x11080000u | 22, (unsigned int) sat_s
 const unsigned int level_ttm_entry[2] = { 0x11080000u | 23, (unsigned int) sat_stub_script };
 const unsigned int level_vcutm_entry[2] = { 0x11080000u | 24, (unsigned int) sat_stub_script };
 const unsigned int level_wdw_entry[2] = { 0x11080000u | 25, (unsigned int) sat_stub_script };
-const unsigned int level_wf_entry[2] = { 0x11080000u | 26, (unsigned int) sat_stub_script };
-const unsigned int level_wmotr_entry[2] = { 0x11080000u | 27, (unsigned int) sat_stub_script };
+const unsigned int level_wmotr_entry[2] = { 0x11080000u | 26, (unsigned int) sat_stub_script };
 const char *const sat_stub_names[] = {
     "level_bbh_entry",
     "level_bitdw_entry",
@@ -434,6 +408,5 @@ const char *const sat_stub_names[] = {
     "level_ttm_entry",
     "level_vcutm_entry",
     "level_wdw_entry",
-    "level_wf_entry",
     "level_wmotr_entry",
 };

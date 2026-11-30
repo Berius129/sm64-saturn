@@ -130,6 +130,10 @@ void sat_sfx_title(void);      // the title's sounds, once its overlay is in
 // The title screen's overlay (sat_main.c): read into the cart as the title starts; Goddard's
 // heap after it. sat_title_leave() as the file select starts.
 void sat_title_enter(void);
+// Level banks (sat_main.c): the level's own data, read from the CD as the level starts
+void sat_level_bank(int level);
+void sm64_gfx_bank_changed(const void *start, const void *actors_end); // sm64_gfx.c
+void sat_render_tex_flush(void);                                       // sat_render.c
 void sat_title_leave(void);
 void *sat_title_heap(unsigned int size);
 unsigned int sat_title_heap_room(void);

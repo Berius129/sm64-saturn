@@ -438,6 +438,13 @@ static rgb1555_t _color(const struct SatTri *t) {
     return RGB1555(1, c[0] * f / 10, c[1] * f / 10, c[2] * f / 10);
 }
 
+// A level bank came in (sat_main.c): textures are cached by address
+void sat_render_tex_flush(void) {
+    _tex_reset();
+    _ovl_count = 0;
+    _ovl_next = _ovl_base;
+}
+
 void sat_render_init(void) {
     vdp1_env_t env;
 

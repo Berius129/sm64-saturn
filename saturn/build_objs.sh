@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compiles decomp game logic + the data the file and act selectors, Castle Grounds, the castle and Bob-omb Battlefield need into SH-2 objects (saturn/obj/).
+# Compiles decomp game logic + the data the file and act selectors, Castle Grounds, the castle, Bob-omb Battlefield and Whomp's Fortress need into SH-2 objects (saturn/obj/).
 # Run saturn/gen_assets.sh first.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,6 +31,8 @@ DATA="data/behavior_data.c levels/scripts.c
   levels/intro/leveldata.c levels/intro/geo.c levels/intro/script.c src/menu/title_screen.c src/menu/intro_geo.c
   bin/title_screen_bg.c bin/debug_level_select.c
   levels/bob/leveldata.c levels/bob/script.c levels/bob/geo.c bin/generic.c
+  levels/wf/leveldata.c levels/wf/script.c levels/wf/geo.c bin/grass.c build/us/bin/cloud_floor_skybox.c
+  actors/group1.c actors/group1_geo.c
   actors/group3.c actors/group3_geo.c actors/group14.c actors/group14_geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
   actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c

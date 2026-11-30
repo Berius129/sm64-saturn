@@ -79,7 +79,6 @@ bub_geo
 bub_seg6_anims_06012354
 bubba_geo
 bubble_ptr_0B006848
-bullet_bill_geo
 bully_boss_geo
 bully_geo
 bully_seg5_anims_0500470C
@@ -101,7 +100,6 @@ chilly_chief_geo
 chilly_chief_seg6_anims_06003994
 clam_shell_geo
 clam_shell_seg5_anims_05001744
-cloud_floor_skybox_ptrlist
 clouds_skybox_ptrlist
 cotmc_dl_water
 cotmc_dl_water_begin
@@ -135,8 +133,6 @@ fwoosh_geo
 gAudioRandom
 haunted_cage_geo
 haunted_chair_geo
-heave_ho_geo
-heave_ho_seg5_anims_0501534C
 hmc_movtex_dorrie_pool_water
 hmc_movtex_toxic_maze_mist
 hmc_seg7_collision_0702B65C
@@ -144,8 +140,6 @@ hmc_seg7_collision_controllable_platform
 hmc_seg7_collision_controllable_platform_sub
 hmc_seg7_collision_elevator
 hmc_seg7_trajectory_0702B86C
-hoot_geo
-hoot_seg5_anims_05005768
 invisible_bowser_accessory_geo
 jrb_movtex_initial_mist
 jrb_movtex_sunken_ship_water
@@ -189,7 +183,6 @@ level_ttc_entry
 level_ttm_entry
 level_vcutm_entry
 level_wdw_entry
-level_wf_entry
 level_wmotr_entry
 lll_dl_lava_floor
 lll_dl_lavafall_volcano
@@ -323,9 +316,6 @@ thi_movtex_area1_water
 thi_movtex_area2_water
 thi_seg7_collision_top_trap
 thi_seg7_trajectory_koopa
-thwomp_geo
-thwomp_seg5_collision_0500B7D0
-thwomp_seg5_collision_0500B92C
 tiny_bubble_dl_0B006A50
 tiny_bubble_dl_0B006AB0
 tiny_bubble_dl_0B006CD8
@@ -384,24 +374,8 @@ wdw_seg7_collision_express_elevator_platform
 wdw_seg7_collision_rect_floating_platform
 wdw_seg7_collision_square_floating_platform
 wdw_skybox_ptrlist
-wf_movtex_water
-wf_seg7_collision_breakable_wall
-wf_seg7_collision_breakable_wall_2
-wf_seg7_collision_bullet_bill_cannon
-wf_seg7_collision_clocklike_rotation
-wf_seg7_collision_kickable_board
-wf_seg7_collision_large_bomp
-wf_seg7_collision_platform
-wf_seg7_collision_rotating_platform
-wf_seg7_collision_sliding_brick_platform
-wf_seg7_collision_small_bomp
-wf_seg7_collision_tower
-wf_seg7_collision_tower_door
-wf_seg7_collision_tumbling_bridge
 whirlpool_seg5_dl_05013CB8
 wiggler_body_geo
 wiggler_head_geo
 wiggler_seg5_anims_0500C874
 wiggler_seg5_anims_0500EC8C
-yellow_sphere_geo
-yoshi_egg_geo

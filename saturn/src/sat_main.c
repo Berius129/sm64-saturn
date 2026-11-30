@@ -77,6 +77,9 @@ static int _level; // gCurrLevelNum of the last frame
 #define SAT_WARP_FRAME 0
 #endif
 const unsigned int sat_debug_warp_frame = SAT_WARP_FRAME;
+#ifndef SAT_HUD
+#define SAT_HUD 1 // HUD=0: no frame-time line (for recording videos)
+#endif
 #ifndef SAT_WARP_LEVEL
 #define SAT_WARP_LEVEL 0
 #endif
@@ -997,8 +1000,10 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action, int acti
         if (_frame == 1) {
             dbgio_puts("\x1b[2J");
         }
-        dbgio_printf("\x1b[H f%-5lu %3lu.%01lums vb%-2lu t%-4i d%-4i", _frame, us / 1000, (us % 1000) / 100,
-                     _frame_vblanks, stats[0], stats[3]);
+        if (SAT_HUD) {
+            dbgio_printf("\x1b[H f%-5lu %3lu.%01lums vb%-2lu t%-4i d%-4i", _frame, us / 1000, (us % 1000) / 100,
+                         _frame_vblanks, stats[0], stats[3]);
+        }
         _bench_check();
         return;
     }
@@ -1095,6 +1100,59 @@ int sat_cd_load(const char *name, void *dest, unsigned int max) {
     return -1;
 }
 
+// ---- Level banks (sm64sat.x .bank_*) ----
+// Each level's own data is read from the CD into the cart as the level starts
+// (level_main_menu_entry_2, sm64_menu.c), over the last level's: all banks share an address.
+extern uint8_t __bank_castle_start[], __bank_castle_end[], __bank_castle_actors_end[];
+extern uint8_t __bank_bob_start[], __bank_bob_end[], __bank_bob_actors_end[];
+extern uint8_t __bank_wf_start[], __bank_wf_end[], __bank_wf_actors_end[];
+
+static const struct {
+    const char *file;
+    uint8_t *start, *end, *actors_end;
+} _banks[] = {
+    { "BCASTLE.BIN", __bank_castle_start, __bank_castle_end, __bank_castle_actors_end },
+    { "BBOB.BIN", __bank_bob_start, __bank_bob_end, __bank_bob_actors_end },
+    { "BWF.BIN", __bank_wf_start, __bank_wf_end, __bank_wf_actors_end },
+};
+static int _bank_in = -1; // which one the cart holds (-1: none, or the title's overlay over it)
+
+static int _bank_of(int level) {
+    switch (level) {
+        case 6:  // LEVEL_CASTLE
+        case 16: // LEVEL_CASTLE_GROUNDS
+            return 0;
+        case 9: // LEVEL_BOB
+            return 1;
+        case 24: // LEVEL_WF
+            return 2;
+        default:
+            return -1;
+    }
+}
+
+void sat_level_bank(int level) {
+    const int b = _bank_of(level);
+
+    if (b < 0 || b == _bank_in) {
+        return;
+    }
+    // The slave may still be drawing the last level's display lists
+    _slave_wait();
+    if (sat_cd_load(_banks[b].file, _banks[b].start, (unsigned int) (_banks[b].end - _banks[b].start)) < 0) {
+        _halt("no se pudo leer el banco del nivel");
+    }
+    _bank_in = b;
+    // The slave's last polygons may use the last level's textures: none drawn
+    SAT_UNCACHED(&_slave_polys)->count = 0;
+    SAT_UNCACHED(&_slave_polys)->deferred_count = 0;
+    // Caches keyed by address now point at another level's data
+    sm64_gfx_bank_changed(_banks[b].start, _banks[b].actors_end);
+    sat_render_tex_flush();
+    gSatNativeReset = 1;
+    sat_music_resume();
+}
+
 // ---- The title screen's overlay (sm64_title.c, sm64sat.x .title) ----
 extern uint8_t __title_start[], __title_end[];
 
@@ -1106,6 +1164,7 @@ void sat_title_enter(void) {
     _slave_wait();
     gSatNativeOff = 1;
     sat_sfx_forget();
+    _bank_in = -1; // the overlay goes over the level banks
     if (sat_cd_load("TITLE.BIN", __title_start, (unsigned int) (__title_end - __title_start)) < 0) {
         _halt("no se pudo leer TITLE.BIN");
     }

@@ -155,6 +155,7 @@ extern const unsigned int sat_debug_level;
 void initiate_warp(s16 destLevel, s16 destArea, s16 destWarpNode, s32 arg3);
 void set_play_mode(s16 playMode);
 extern const unsigned int sat_debug_health;
+extern const unsigned int sat_skip_menus;
 static u32 sFrames;
 
 // Video: one call per frame, used as the per-frame hook.
@@ -163,7 +164,9 @@ void osViSwapBuffer(UNUSED void *vaddr) {
 
     sTime += osClockRate / 30 * 3 / 4; // CPU count ticks at 3/4 of the clock rate
     sat_crumb = "present";
-    sat_present(gGfxPool->buffer);
+    // A frame the game drew nothing in (a level loading) leaves the pool's display list of two
+    // frames ago, and its data may be gone: a level bank came in over it (sat_level_bank())
+    sat_present(gDisplayListHead != gGfxPool->buffer ? gGfxPool->buffer : NULL);
     sat_crumb = "end_frame";
     static u32 sHealthFrames;
     if (sat_debug_health != 0 && ++sHealthFrames > 1600 && m->health > 0x100) {
@@ -175,6 +178,10 @@ void osViSwapBuffer(UNUSED void *vaddr) {
     // the front door into the castle
     // With LEVELWARP=<level> instead: straight to that level's entry (node 0x0A, where paintings
     // and pipes lead)
+    // With the menus on, the frames count from Mario's arrival in the castle grounds
+    if (!sat_skip_menus && gCurrLevelNum != LEVEL_CASTLE_GROUNDS) {
+        sFrames = 0;
+    }
     if (sat_debug_warp_frame != 0 && ++sFrames == sat_debug_warp_frame && gCurrLevelNum == LEVEL_CASTLE_GROUNDS
         && gMarioObject != NULL) {
         if (sat_debug_level != 0) {

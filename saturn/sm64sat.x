@@ -36,10 +36,24 @@ SECTIONS
      *libsm64.a:actors_common0.o(.rodata .rodata.* .data .data.*)
      *libsm64.a:actors_common1.o(.rodata .rodata.* .data .data.*)
      PROVIDE (___cart_actors_start = .); /* characters' models: sm64_gfx.c keep_face_texture() */
-     *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)
+     EXCLUDE_FILE (*libsm64.a:actors_group1.o *libsm64.a:actors_group1_geo.o
+                   *libsm64.a:actors_group3.o *libsm64.a:actors_group3_geo.o)
+       *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)
      PROVIDE (___cart_actors_end = .);
-     EXCLUDE_FILE (*libsm64.a:levels_intro_*.o) *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
-     EXCLUDE_FILE (*libsm64.a:bin_title_screen_bg.o *libsm64.a:bin_debug_level_select.o) *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
+     EXCLUDE_FILE (*libsm64.a:levels_intro_*.o *libsm64.a:levels_castle_*.o *libsm64.a:levels_bob_*.o
+                   *libsm64.a:levels_wf_*.o)
+       *libsm64.a:levels_*.o(.rodata .rodata.* .data .data.*)
+     EXCLUDE_FILE (*libsm64.a:bin_title_screen_bg.o *libsm64.a:bin_debug_level_select.o *libsm64.a:bin_outside.o
+                   *libsm64.a:bin_inside.o *libsm64.a:bin_generic.o *libsm64.a:bin_grass.o
+                   *libsm64.a:bin_cloud_floor_skybox.o)
+       *libsm64.a:bin_*.o(.rodata .rodata.* .data .data.*)
+     /* Peach's letter (castle grounds' area 1, models 12 and 13): ingame_menu.c draws it, from resident
+      * code, also on the frames a warp out of the intro already brought another bank in */
+     *libsm64.a:levels_castle_grounds_leveldata.o(.data.castle_grounds_seg7_dl_0700EA58
+       .data.castle_grounds_seg7_dl_0700EA20 .data.castle_grounds_seg7_dl_0700E9E8
+       .data.castle_grounds_seg7_texture_0700D9E8 .data.castle_grounds_seg7_texture_0700C9E8
+       .data.castle_grounds_seg7_vertex_0700C968 .data.castle_grounds_seg7_vertex_0700C9A8
+       .data.castle_grounds_seg7_us_dl_0700F2E8 .data.castle_grounds_seg7_us_texture_0700EAE8)
      *(.cart.symtab) /* PCPROF builds only (sat_main.c) */
      /* Object behaviors: most belong to levels not ported yet, and HWRAM ran out when the
       * castle's inside came in. Run from the cart, through the cache. */
@@ -53,7 +67,47 @@ SECTIONS
   /* The title screen (the intro level, Goddard's Mario head, title_screen.c, intro_geo.c):
    * an overlay, only there while the title runs. sat_main.c reads TITLE.BIN here then, over
    * the native meshes and the level's sound pack, which start over after it. */
-  .title (COPY) :
+  /* Level banks: each level's own data (its geometry, textures, skybox, the actor group no
+   * other level loaded with it uses), all at the same address past the resident data. sat_main.c
+   * reads the one a level needs from the CD (B*.BIN) as the level starts; the title's overlay
+   * goes over them too. Each bank's actors come first (sm64_gfx.c actor_dl()). */
+  .bank_castle ___cart_end (COPY) :
+  {
+     PROVIDE (___bank_castle_start = .);
+     PROVIDE (___bank_castle_actors_end = .);
+     *libsm64.a:levels_castle_*.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_outside.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_inside.o(.rodata .rodata.* .data .data.*)
+     . = ALIGN (16);
+     PROVIDE (___bank_castle_end = .);
+  }
+  .bank_bob ___cart_end (COPY) :
+  {
+     PROVIDE (___bank_bob_start = .);
+     *libsm64.a:actors_group3.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:actors_group3_geo.o(.rodata .rodata.* .data .data.*)
+     PROVIDE (___bank_bob_actors_end = .);
+     *libsm64.a:levels_bob_*.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_generic.o(.rodata .rodata.* .data .data.*)
+     . = ALIGN (16);
+     PROVIDE (___bank_bob_end = .);
+  }
+  .bank_wf ___cart_end (COPY) :
+  {
+     PROVIDE (___bank_wf_start = .);
+     *libsm64.a:actors_group1.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:actors_group1_geo.o(.rodata .rodata.* .data .data.*)
+     PROVIDE (___bank_wf_actors_end = .);
+     *libsm64.a:levels_wf_*.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_grass.o(.rodata .rodata.* .data .data.*)
+     *libsm64.a:bin_cloud_floor_skybox.o(.rodata .rodata.* .data .data.*)
+     . = ALIGN (16);
+     PROVIDE (___bank_wf_end = .);
+  }
+  /* Where the native meshes' arena starts (gfx_native.inc) */
+  PROVIDE (___banks_end = MAX (MAX (___bank_castle_end, ___bank_bob_end), ___bank_wf_end));
+
+  .title ___cart_end (COPY) :
   {
      PROVIDE (___title_start = .);
      *libsm64.a:src_goddard_*.o(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
@@ -65,7 +119,7 @@ SECTIONS
      *(.title_data) /* the title's sound samples (sm64_title_sfx.c) */
      . = ALIGN (16);
      PROVIDE (___title_end = .);
-  } > cart
+  }
 
   /* Big zero-initialized buffers that never go through SCU DMA. The decomp's main memory
    * pool starts at ___lwram_end (sat_main.c). */
