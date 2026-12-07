@@ -73,7 +73,26 @@ it a `.bank_*` section, a rule in the `Makefile` and an entry in `_banks[]`.
 | `emu/build-emu.sh` | builds SDL2 + Mednafen (Saturn only) into `emu/local` |
 | `yaul.env` | environment to `source` (from bash) before building |
 
-## Setup (macOS, no admin needed)
+## Quick start: build the disc from your ROM
+
+No toolchain needed. Download `SM64-Saturn-Builder-<version>.zip` from
+[Releases](https://github.com/Berius129/sm64-saturn/releases), install and start
+[Docker Desktop](https://www.docker.com/products/docker-desktop/), then drop your Super Mario 64
+(USA) ROM (`.z64`, `.v64` or `.n64`) on:
+
+| System | Drop the ROM on |
+|---|---|
+| macOS | `Build SM64 Disc.app` (the first time: right-click > Open, it isn't signed) |
+| Windows | `build-disc.bat` |
+| Linux | `build-disc.sh`, or run `./build-disc.sh /path/to/sm64.z64` |
+
+The first run downloads the builder image (about 1 GB, from
+`ghcr.io/berius129/sm64-saturn-builder`); the build takes 10–20 minutes, most of it rendering
+the music. The disc appears in a `SM64-Saturn` folder next to the ROM; run `sm64sat.cue` as
+shown in [Run](#run). The image holds the toolchain and this source only. Your ROM is checked
+(SHA1) and never leaves your computer; the disc is made from it, so don't share the disc.
+
+## Setup (build from source; macOS, no admin needed)
 
 ```sh
 git clone --recursive https://github.com/Berius129/sm64-saturn.git
@@ -103,13 +122,14 @@ The patch makes the exception screen show a breadcrumb and a stack dump.
 ```sh
 source yaul.env
 saturn/gen_assets.sh                # decomp assets (textures, text, level headers)
-saturn/build_objs.sh                # decomp + port sources into saturn/obj/libsm64.a
 saturn/audio/build_music.sh         # music: saturn/audio-tracks/ (~290 MB of CD audio)
 python3 saturn/audio/build_sfx.py   # sound effects: saturn/cd/SFXP.BIN, SFX_nn.BIN, src/sm64_title_sfx.c
+saturn/build_objs.sh                # decomp + port sources into saturn/obj/libsm64.a
 (cd saturn && gmake)                # saturn/sm64sat.iso and saturn/disc/sm64sat.cue
 ```
 
-The audio steps only need to run once, or when levels are added (`build_sfx.py` reads
+Run the audio steps before `build_objs.sh` on a fresh tree: it compiles the
+`src/sm64_title_sfx.c` that `build_sfx.py` writes. They only need to run once, or when levels are added (`build_sfx.py` reads
 `build_objs.sh` to know which levels are ported). After changing `saturn/undefined.txt`,
 regenerate the stubs with `python3 saturn/gen_stubs.py`.
 
