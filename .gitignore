@@ -41,3 +41,6 @@ saturn/disc/
 
 # Title screen sounds as C data, rendered from the game (saturn/audio/build_sfx.py)
 saturn/src/sm64_title_sfx.c
+
+# Release packages (release/package.sh)
+dist/

@@ -1,0 +1,17 @@
+# The image is built from a clean git export (release/docker-build.sh); this is a second guard.
+.git
+**/.git
+**/*.z64
+**/*.n64
+**/*.v64
+**/*.iso
+**/*.cue
+toolchain/src/
+toolchain/build/
+toolchain/sh2/
+toolchain/host*/
+emu/
+saturn/obj*/
+saturn/audio-tracks/
+saturn/disc/
+sm64/build/

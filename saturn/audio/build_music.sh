@@ -37,6 +37,8 @@ python3 tools/assemble_sound.py --sequences "$DATA/sequences.bin" "$DATA/sequenc
     -DVERSION_US --endian little --bitwidth 64
 
 echo "== renderer"
+# Any host C compiler: clang on macOS, cc (GCC) on Linux and in the Docker builder
+HOSTCC="${HOSTCC:-$(command -v clang || echo cc)}"
 CFLAGS=(-O2 -std=gnu99 -w -D_FORTIFY_SOURCE=0 -DNO_SEGMENTED_MEMORY -DVERSION_US=1 -DNON_MATCHING=1 -DAVOID_UB=1 -D_LANGUAGE_C -Iinclude -Isrc -Ibuild/us -Ibuild/us/include -I.)
 OBJ="$DATA/obj"
 mkdir -p "$OBJ"
@@ -45,9 +47,9 @@ for f in data effects external heap load playback seqplayer synthesis; do
     extra=(); [ "$f" = load ] && extra=(-D_OS_H_)
     # synthesis.c: its command list packed as on the N64 (abi64.h)
     [ "$f" = synthesis ] && extra=(-include "$OUT/abi64.h")
-    clang -c "${CFLAGS[@]}" ${extra[@]+"${extra[@]}"} "src/audio/$f.c" -o "$OBJ/$f.o"
+    "$HOSTCC" -c "${CFLAGS[@]}" ${extra[@]+"${extra[@]}"} "src/audio/$f.c" -o "$OBJ/$f.o"
 done
-clang "${CFLAGS[@]}" -D_OS_H_ "$OUT/render.c" "$OBJ"/*.o -o "$DATA/render" -lm
+"$HOSTCC" "${CFLAGS[@]}" -D_OS_H_ "$OUT/render.c" "$OBJ"/*.o -o "$DATA/render" -lm
 
 echo "== tracks"
 mkdir -p "$TRACKS"
