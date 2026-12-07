@@ -12,8 +12,8 @@ on your computer.
               (the first time, right-click the app > Open, because it isn't signed)
      Windows  build-disc.bat
      Linux    build-disc.sh   (or run: ./build-disc.sh /path/to/sm64.z64)
-3. Wait. The first time, Docker downloads the builder (about 1 GB); building takes 10-20
-   minutes (it also renders the music). The disc appears in a "SM64-Saturn" folder next to
+3. Wait. The first time, Docker downloads the builder (about 800 MB); building takes a
+   few minutes (it also renders the music). The disc appears in a "SM64-Saturn" folder next to
    your ROM: sm64sat.cue, sm64sat.iso and the music tracks.
 4. Run it in Mednafen (https://mednafen.github.io/) with the 4 MB RAM cartridge and your own
    Saturn BIOS in Mednafen's firmware folder:

@@ -86,9 +86,8 @@ No toolchain needed. Download `SM64-Saturn-Builder-<version>.zip` from
 | Windows | `build-disc.bat` |
 | Linux | `build-disc.sh`, or run `./build-disc.sh /path/to/sm64.z64` |
 
-The first run downloads the builder image (about 1 GB, from
-`ghcr.io/berius129/sm64-saturn-builder`); the build takes 10–20 minutes, most of it rendering
-the music. The disc appears in a `SM64-Saturn` folder next to the ROM; run `sm64sat.cue` as
+The first run downloads the builder image (about 800 MB, from
+`ghcr.io/berius129/sm64-saturn-builder`); the build takes a few minutes, music included. The disc appears in a `SM64-Saturn` folder next to the ROM; run `sm64sat.cue` as
 shown in [Run](#run). The image holds the toolchain and this source only. Your ROM is checked
 (SHA1) and never leaves your computer; the disc is made from it, so don't share the disc.
 
