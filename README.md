@@ -162,9 +162,4 @@ version (no menus, no audio), runs it to that frame and prints a profile per sub
 
 ## AI use
 
-This port is developed with [Claude Code](https://claude.com/claude-code), Anthropic's AI
-coding assistant. Every commit in this repository is co-authored by it
-(`Co-Authored-By: Claude`): the porting code, the build and audio tools, the debugging and
-the documentation were written with its help, under my direction, and tested in Mednafen.
-The game's own code comes from the [n64decomp/sm64](https://github.com/n64decomp/sm64)
-decompilation, the work of its contributors.
+This project is developed with AI assistance ([Claude Code](https://claude.com/claude-code)).
