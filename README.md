@@ -149,23 +149,27 @@ Enter for Start. Remap in `~/.mednafen/mednafen.cfg` if needed.
 
 ## Performance
 
-Frame time in Mednafen (24 fps is 41.7 ms):
+Frame time in Mednafen, in ms. Frames are capped at 30 fps (33.3 ms); each SH-2's time is its
+own work, and the slower one sets the frame. The scenes are `saturn/bench.sh`'s, built with
+`INSTR=0`:
 
-| Where | ms / frame |
-|---|---|
-| Castle Grounds | 33 – 42 |
-| Castle inside | 40 – 43 |
-| Bob-omb Battlefield, walking | 36 – 38 |
-| Bob-omb Battlefield, wide view | ~49 |
-| Whomp's Fortress, start | ~17 |
-| Intro, Peach close-up | ~75 |
-| Title screen, Mario's head | ~133 |
+| Scene (`bench.sh` arguments) | Frame | Master SH-2 | Slave SH-2 |
+|---|---|---|---|
+| Castle Grounds (`2400`) | 38.3 | 27.6 | 37.6 |
+| Castle inside (`2400 WARP=1900`) | 33.3 | 23.5 | 30.9 |
+| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.9 | 32.8 | 26.3 |
+| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 35.5 | 34.5 | 34.8 |
+
+Measured earlier, outside the bench scenes: the intro's close-up of Peach takes about 75 ms a
+frame, and the title screen with Mario's head about 133 ms.
 
 `saturn/bench.sh <frame> [WARP=<frame>] [LEVELWARP=<level>] [PCPROF=1] [INSTR=0|2]` builds an
 unattended version (no menus, no audio), runs it to that frame and prints a profile per
 subsystem. The detailed timers (`INSTR=1`, the default there) cost the slave about 3 ms, so
 normal builds leave them out: `INSTR=0` measures the game as it ships, `INSTR=2` adds the time
-per object behavior.
+per object behavior. The log's `hash polys` line sums up what the bench frame draws: two
+`INSTR=0` builds that draw the same give the same hash (`build/bench.png`, a thumbnail of the
+screen, can show the frame before, depending on timing).
 
 ## Limitations
 
