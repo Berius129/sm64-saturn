@@ -232,6 +232,8 @@ int sat_music_update(void) {
 #define VOICES 16                          // slots 0-15 (16 and 17 carry the CD's level)
 
 #define SLOT(n, r) (*(volatile uint16_t *) (0x25B00000UL + (n) * 0x20 + (r)))
+#define SCSP_MPRO ((volatile uint16_t *) 0x25B00800UL) // DSP microprogram: 128 steps of 64 bits
+#define SCSP_MPRO_BYTES 0x400
 #define KYONEX 0x1000
 #define KYONB 0x0800
 #define LPCTL_LOOP 0x0020
@@ -274,6 +276,12 @@ void sat_sfx_init(const void *pinned, unsigned int pinned_bytes, const void *car
 
     // The BIOS left its own sound driver running on the 68000, which owns the SCSP: stop it
     smpc_smc_call(SMPC_SMC_SNDOFF);
+    // and its DSP program, which kept writing its ring buffer into sound RAM, over our samples:
+    // some sounds (the dialogs' pages, pipes) played that instead, a loud beep. All NOPs: the
+    // CD's sound reaches slots 16 and 17 without it.
+    for (i = 0; i < SCSP_MPRO_BYTES / 2; i++) {
+        SCSP_MPRO[i] = 0;
+    }
     // and leaves its slots set up. KYONEX keys every slot on or off by its KYONB at once, so a
     // slot of the BIOS still marked on started over (garbage, at full level) with every sound
     // of ours: all 32 marked off, with no direct output. Slots 16 and 17 keep their effect

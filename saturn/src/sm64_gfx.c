@@ -1955,9 +1955,9 @@ static void split_tri(const struct XVtx *v0, const struct XVtx *v1, const struct
 // A lit model's small texture (32 x 32 at most: not the doors' 32 x 64) clamped both ways is a
 // face (Peach's, Toad's: eyes and mouth on a small texture stretched at the edges): it keeps its texels, the average color would wipe the
 // eyes out. SAT_LOWTEX makes everything else in perspective its average color.
-// Only in characters' models (the actors' block of the cart, sm64sat.x; Mario's group and the
-// shared objects left out: his eyes are drawn their own way, and the star doors' signs cost 2 ms
-// textured): level geometry with
+// Only in characters' models (the actors' block of the cart, sm64sat.x, with the shared enemies:
+// Goombas, Bob-ombs; Mario's group and the shared objects of common1 left out: his eyes are drawn
+// their own way, and the star doors' signs cost 2 ms textured): level geometry with
 // such textures (the castle's ornaments) stays in the average color, and compiled.
 extern u8 __cart_actors_start[], __cart_actors_end[];
 static uintptr_t sTopDl; // the display list the master list called last
@@ -2058,7 +2058,13 @@ static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const st
         const u32 g = ((u32) (v0->g + v1->g + v2->g) * 21846) >> 16;
         const u32 b = ((u32) (v0->b + v1->b + v2->b) * 21846) >> 16;
 
-        if (crop_emit(&sTileCtx[CTX_SLAVE], &sTexInfo, v0, v1, v2, 0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3), sTexInfo.cutout || sTexInfo.over_shade || sTexInfo.rim_clear ? CROP_MIN_AREA2_CLAMPED : CROP_MIN_AREA2,
+        // A character's cut-out (Bob-ombs' eyes) is cut out however small: in the average color
+        // its triangles were one white box over both eyes
+        const s32 min_area2 = sTexInfo.cutout && actor_dl() ? 1
+                              : sTexInfo.cutout || sTexInfo.over_shade || sTexInfo.rim_clear ? CROP_MIN_AREA2_CLAMPED
+                                                                                              : CROP_MIN_AREA2;
+
+        if (crop_emit(&sTileCtx[CTX_SLAVE], &sTexInfo, v0, v1, v2, 0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3), min_area2,
                       &sPolys[sPolyCount])) {
             sPolyCount++;
             return;

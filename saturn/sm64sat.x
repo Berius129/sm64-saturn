@@ -33,9 +33,10 @@ SECTIONS
      /* Mario, and the objects every level shares (doors and their star signs, coins...): not in
       * the range below */
      *libsm64.a:actors_group0.o(.rodata .rodata.* .data .data.*)
-     *libsm64.a:actors_common0.o(.rodata .rodata.* .data .data.*)
      *libsm64.a:actors_common1.o(.rodata .rodata.* .data .data.*)
      PROVIDE (___cart_actors_start = .); /* characters' models: sm64_gfx.c keep_face_texture() */
+     /* The shared enemies (Goombas' faces, Bob-ombs' cut-out eyes) are characters too */
+     *libsm64.a:actors_common0.o(.rodata .rodata.* .data .data.*)
      EXCLUDE_FILE (*libsm64.a:actors_group1.o *libsm64.a:actors_group1_geo.o
                    *libsm64.a:actors_group3.o *libsm64.a:actors_group3_geo.o)
        *libsm64.a:actors_*.o(.rodata .rodata.* .data .data.*)

@@ -161,10 +161,10 @@ own work, and the slower one sets the frame. The scenes are `saturn/bench.sh`'s,
 
 | Scene (`bench.sh` arguments) | Frame | Master SH-2 | Slave SH-2 |
 |---|---|---|---|
-| Castle Grounds (`2400`) | 38.3 | 26.7 | 37.6 |
-| Castle inside (`2400 WARP=1900`) | 33.3 | 23.0 | 30.6 |
-| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.3 | 30.4 | 26.0 |
-| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 35.0 | 33.5 | 34.9 |
+| Castle Grounds (`2400`) | 38.3 | 26.5 | 37.6 |
+| Castle inside (`2400 WARP=1900`) | 33.3 | 22.8 | 30.7 |
+| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.3 | 30.1 | 26.1 |
+| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 35.5 | 33.2 | 35.3 |
 
 Measured earlier, outside the bench scenes: the intro's close-up of Peach takes about 75 ms a
 frame, and the title screen with Mario's head about 133 ms.
