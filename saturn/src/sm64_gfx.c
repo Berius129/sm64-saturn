@@ -231,19 +231,16 @@ static void mtx_mul(XMat4 a, XMat4 b, XMat4 out) {
 
 static void update_mvp_xf(void);
 
-// Compromise for frame rate: characters' small clamped textures (Mario's eyes, cap emblem and
-// buttons; keep_face_texture() for other actors) are flat colors when the model's origin is
-// beyond SAT_FACE_FAR (world units) from the camera: textured, each triangle was clipped against
-// the texture's edges into several polygons (about 2 ms of the slave at the castle grounds).
-// The game's camera usually follows Mario at 600 to 1000: textured in close-ups.
-#ifndef SAT_FACE_FAR
-#define SAT_FACE_FAR 500
+// Compromise for frame rate: characters' small clamped textures (eyes, cap emblem, buttons) are
+// drawn flat when the triangle covers at most SAT_FACE_PX pixels each way on screen, too few to
+// show the texture's detail. Textured, each triangle was clipped against the texture's edges
+// into several polygons. (A depth threshold lost the eyes in normal camera shots.)
+#ifndef SAT_FACE_PX
+#define SAT_FACE_PX 4
 #endif
-static s32 sFaceFar;
 
 static void update_mvp(void) {
     update_mvp_xf();
-    sFaceFar = !sOrtho && sXf[2][0] > ((SAT_FACE_FAR / 4) << 16); // w's translation: view depth (world / 4), 16.16
 }
 
 static void update_mvp_xf(void) {
@@ -1982,7 +1979,7 @@ void sm64_gfx_bank_changed(const void *start, const void *actors_end) {
 }
 static inline s32 keep_face_texture(void) {
     return sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING) && sTexInfo.w * sTexInfo.h <= 32 * 32
-           && actor_dl() && !sFaceFar;
+           && actor_dl();
 }
 
 static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
@@ -2419,6 +2416,14 @@ static inline s32 off_screen(const struct XVtx *a, const struct XVtx *b, const s
            || (a->y < -h && b->y < -h && c->y < -h) || (a->y > h && b->y > h && c->y > h);
 }
 
+static inline s32 face_tiny(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2) {
+    const s32 x0 = v0->x, x1 = v1->x, x2 = v2->x, y0 = v0->y, y1 = v1->y, y2 = v2->y;
+    const s32 xmin = MIN(x0, MIN(x1, x2)), xmax = MAX(x0, MAX(x1, x2));
+    const s32 ymin = MIN(y0, MIN(y1, y2)), ymax = MAX(y0, MAX(y1, y2));
+
+    return xmax - xmin <= SAT_FACE_PX && ymax - ymin <= SAT_FACE_PX;
+}
+
 static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
                      const struct XVtx *const *nbr, u32 interior) {
     s32 cross;
@@ -2479,11 +2484,11 @@ static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct 
             }
         }
 
-        // Compromise for frame rate: far away (sFaceFar), a character's small clamped textures
+        // Compromise for frame rate: tiny on screen (face_tiny()), a character's small clamped textures
         // (eyes, cap emblem, buttons) are flat: the shade alone where it shows through the
         // texture (Mario's skin around his eyes), else the texture's average color
-        if (sFaceFar && !sOrtho && sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING)
-            && sTexInfo.w * sTexInfo.h <= 32 * 32) {
+        if (!sOrtho && sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING)
+            && sTexInfo.w * sTexInfo.h <= 32 * 32 && face_tiny(v0, v1, v2)) {
             if (sTexInfo.over_shade) {
                 draw_untextured(NULL, v0, v1, v2, iabs(cross), 0);
             } else {
