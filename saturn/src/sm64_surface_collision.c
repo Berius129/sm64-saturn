@@ -1006,26 +1006,7 @@ s32 unused_resolve_floor_or_ceil_collisions(s32 checkCeil, f32 *px, f32 *py, f32
 
 void __real_load_object_collision_model(void);
 
-// A float's bits; for floats >= 0 they order as the values do
-static inline s32 fbits(f32 f) {
-    union { f32 f; s32 i; } u;
-
-    u.f = f;
-    return u.i;
-}
-
-// Truncated as a (s32) cast; FALSE beyond +-2^23 (or not a number)
-static inline s32 ftrunc(f32 f, s32 *out) {
-    const u32 u = (u32) fbits(f), a = u & 0x7FFFFFFF;
-    s32 v;
-
-    if (a >= 0x4B000000) {
-        return FALSE;
-    }
-    v = a < 0x3F800000 ? 0 : (s32) (((a & 0x7FFFFF) | 0x800000) >> (150 - (a >> 23)));
-    *out = (s32) u < 0 ? -v : v;
-    return TRUE;
-}
+#include "sat_fbits.h"
 
 // 1 if d >= t for sure, -1 if d < t for sure, 0 if too close to tell (d: the distance whose
 // square is d2; truncated positions put it within 4 units of the float one, whose own rounding

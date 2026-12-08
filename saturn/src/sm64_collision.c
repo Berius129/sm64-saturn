@@ -9,6 +9,7 @@
 #include "game/mario.h"
 #include "game/object_list_processor.h"
 #include "game/spawn_object.h"
+#include "sat_fbits.h"
 
 struct Object *debug_print_obj_collision(struct Object *a) {
     struct Object *sp24;
@@ -25,16 +26,44 @@ struct Object *debug_print_obj_collision(struct Object *a) {
     return NULL;
 }
 
-s32 detect_object_hitbox_overlap(struct Object *a, struct Object *b) {
-    f32 sp3C = a->oPosY - a->hitboxDownOffset;
-    f32 sp38 = b->oPosY - b->hitboxDownOffset;
-    f32 dx = a->oPosX - b->oPosX;
-    UNUSED f32 sp30 = sp3C - sp38;
-    f32 dz = a->oPosZ - b->oPosZ;
-    f32 collisionRadius = a->hitboxRadius + b->hitboxRadius;
-    f32 distance;
+// Saturn: TRUE if a and b are clearly farther apart (x and z) than radii ra + rb, from the bits
+// of the positions and radii (no soft-float). Truncated, the distance is within 2 * sqrt(2) and
+// the radii's sum within 2: 6 more is room to spare. FALSE when it cannot tell.
+static s32 surely_apart(const struct Object *a, const struct Object *b, f32 ra, f32 rb) {
+    s32 ax, az, bx, bz, r1, r2, r, dx, dz;
 
-    // Saturn: the distance is at least |dx| and |dz|
+    if (!ftrunc(a->oPosX, &ax) || !ftrunc(b->oPosX, &bx) || !ftrunc(ra, &r1) || !ftrunc(rb, &r2) || r1 < 0 || r2 < 0
+        || r1 > 0x3FFF || r2 > 0x3FFF) {
+        return FALSE;
+    }
+    r = r1 + r2 + 6;
+    dx = ax - bx;
+    if (dx >= r || dx <= -r) {
+        return TRUE;
+    }
+    if (!ftrunc(a->oPosZ, &az) || !ftrunc(b->oPosZ, &bz)) {
+        return FALSE;
+    }
+    dz = az - bz;
+    if (dz >= r || dz <= -r) {
+        return TRUE;
+    }
+    return (u32) (dx * dx) + (u32) (dz * dz) >= (u32) (r * r); // |dx|, |dz|, r under 2^15: fits in u32
+}
+
+s32 detect_object_hitbox_overlap(struct Object *a, struct Object *b) {
+    f32 sp3C, sp38, dx, dz, collisionRadius, distance;
+
+    // Saturn: in integers first (most pairs are far apart), then the float tests as they were
+    if (surely_apart(a, b, a->hitboxRadius, b->hitboxRadius)) {
+        return 0;
+    }
+    collisionRadius = a->hitboxRadius + b->hitboxRadius;
+    sp3C = a->oPosY - a->hitboxDownOffset;
+    sp38 = b->oPosY - b->hitboxDownOffset;
+    dx = a->oPosX - b->oPosX;
+    dz = a->oPosZ - b->oPosZ;
+    // The distance is at least |dx| and |dz|
     if ((dx < 0 ? -dx : dx) >= collisionRadius || (dz < 0 ? -dz : dz) >= collisionRadius) {
         return 0;
     }
