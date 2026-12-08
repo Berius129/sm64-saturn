@@ -40,7 +40,7 @@ struct GraphNodeLevelOfDetail *__wrap_init_graph_node_render_range(struct AllocO
 }
 
 // Compromise for frame rate: objects far from Mario run their behavior every other frame
-// beyond THROTTLE_DIST, every fourth beyond twice that (spread over the frames by address).
+// beyond THROTTLE_DIST, every fourth beyond twice that (spread over the frames by pool slot).
 // Their animations still play every frame (geo), but what they do (a bird's flight, a far
 // enemy's walk) slows down until Mario comes closer. Objects that do not track their distance
 // to him (trees) get it as |dx| + |dz|. Mario, platforms (they carry him), held objects and
@@ -54,7 +54,7 @@ struct GraphNodeLevelOfDetail *__wrap_init_graph_node_render_range(struct AllocO
 #include "object_fields.h"
 #include "object_constants.h"
 
-#define THROTTLE_DIST 2500.0f
+#define THROTTLE_DIST 1500.0f
 #ifndef SAT_BHV_STATS
 #define SAT_BHV_STATS (SAT_INSTR >= 2) // bench.sh INSTR=2: time per behavior
 #endif

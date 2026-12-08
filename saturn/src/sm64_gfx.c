@@ -229,7 +229,24 @@ static void mtx_mul(XMat4 a, XMat4 b, XMat4 out) {
 }
 
 
+static void update_mvp_xf(void);
+
+// Compromise for frame rate: characters' small clamped textures (Mario's eyes, cap emblem and
+// buttons; keep_face_texture() for other actors) are flat colors when the model's origin is
+// beyond SAT_FACE_FAR (world units) from the camera: textured, each triangle was clipped against
+// the texture's edges into several polygons (about 2 ms of the slave at the castle grounds).
+// The game's camera usually follows Mario at 600 to 1000: textured in close-ups.
+#ifndef SAT_FACE_FAR
+#define SAT_FACE_FAR 500
+#endif
+static s32 sFaceFar;
+
 static void update_mvp(void) {
+    update_mvp_xf();
+    sFaceFar = !sOrtho && sXf[2][0] > ((SAT_FACE_FAR / 4) << 16); // w's translation: view depth (world / 4), 16.16
+}
+
+static void update_mvp_xf(void) {
     static const u8 sColumn[3] = { 0, 1, 3 }; // clip x, y, w
     const s32 *mv = &sMvStack[sMvTop][0][0];
     s32 r, i, k;
@@ -1965,7 +1982,7 @@ void sm64_gfx_bank_changed(const void *start, const void *actors_end) {
 }
 static inline s32 keep_face_texture(void) {
     return sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING) && sTexInfo.w * sTexInfo.h <= 32 * 32
-           && actor_dl();
+           && actor_dl() && !sFaceFar;
 }
 
 static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
@@ -2462,6 +2479,18 @@ static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct 
             }
         }
 
+        // Compromise for frame rate: far away (sFaceFar), a character's small clamped textures
+        // (eyes, cap emblem, buttons) are flat: the shade alone where it shows through the
+        // texture (Mario's skin around his eyes), else the texture's average color
+        if (sFaceFar && !sOrtho && sTexInfo.clamp == (CLAMP_S | CLAMP_T) && (sGeometryMode & G_LIGHTING)
+            && sTexInfo.w * sTexInfo.h <= 32 * 32) {
+            if (sTexInfo.over_shade) {
+                draw_untextured(NULL, v0, v1, v2, iabs(cross), 0);
+            } else {
+                draw_untextured(&sTexInfo, v0, v1, v2, iabs(cross), 0);
+            }
+            return;
+        }
         if (SAT_LOWTEX && !sOrtho && sTexInfo.clamp == (CLAMP_S | CLAMP_T) && !sMirrorActive && !sTexInfo.over_shade
             && !sTexInfo.rep && (sTexInfo.cutout || !keep_face_texture()) && clamp_sprite(v0, v1, v2)) {
             // one sprite

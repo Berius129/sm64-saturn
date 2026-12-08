@@ -1058,6 +1058,7 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
     f32 cosAng;
     struct GraphNode *geo;
     Mtx *mtx;
+    s32 layer;
 
     // Saturn: only Mario keeps his shadow (each one cost ~2.5 ms of floor queries and float math)
     if (gCurGraphNodeCamera != NULL && gCurGraphNodeObject != NULL && node->shadowType == SHADOW_CIRCLE_PLAYER) {
@@ -1097,8 +1098,67 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
             }
         }
 
-        shadowList = create_shadow_below_xyz(shadowPos[0], shadowPos[1], shadowPos[2], shadowScale,
-                                             node->shadowSolidity, node->shadowType);
+        layer = 6;
+        // Saturn: compromise for frame rate, the shadow is worked out every other frame (floor
+        // queries and float math, ~1 ms). In between, the last one is drawn again where Mario is
+        // now, at the height it had: its vertices are relative to its position. Worked out anew
+        // whenever the last frame's is missing (a warp, a pause).
+        {
+            static struct {
+                u32 frame;    // gGlobalTimer when worked out
+                s32 drawn;    // a list (create_shadow_below_xyz() may give none)
+                s32 layer;
+                f32 y;
+                Gfx dl[5];    // as create_shadow_below_xyz() makes it: its G_VTX points into v
+                Vtx v[9];
+            } sKeep;
+
+            if ((gGlobalTimer & 1) && sKeep.frame == gGlobalTimer - 1) {
+                shadowList = NULL;
+                if (sKeep.drawn) {
+                    Gfx *dl = alloc_display_list(sizeof(sKeep.dl));
+                    Vtx *v = alloc_display_list(sizeof(sKeep.v));
+                    s32 k;
+
+                    if (dl != NULL && v != NULL) {
+                        bcopy(sKeep.dl, dl, sizeof(sKeep.dl));
+                        bcopy(sKeep.v, v, sizeof(sKeep.v));
+                        for (k = 0; k < 5; k++) {
+                            if ((u8) (dl[k].words.w0 >> 24) == (u8) G_VTX) {
+                                dl[k].words.w1 = (uintptr_t) v;
+                            }
+                        }
+                        shadowList = dl;
+                        shadowPos[1] = sKeep.y;
+                        layer = sKeep.layer;
+                    }
+                }
+            } else {
+                shadowList = create_shadow_below_xyz(shadowPos[0], shadowPos[1], shadowPos[2], shadowScale,
+                                                     node->shadowSolidity, node->shadowType);
+                if (gShadowAboveWaterOrLava == TRUE) {
+                    layer = 4;
+                } else if (gMarioOnIceOrCarpet == 1) {
+                    layer = 5;
+                }
+                sKeep.frame = gGlobalTimer;
+                sKeep.drawn = FALSE;
+                if (shadowList != NULL) {
+                    s32 k;
+
+                    bcopy(shadowList, sKeep.dl, sizeof(sKeep.dl));
+                    for (k = 0; k < 5; k++) {
+                        if ((u8) (sKeep.dl[k].words.w0 >> 24) == (u8) G_VTX) {
+                            // 4 or 9 vertices: 9 copied (past 4, whatever follows in the pool)
+                            bcopy((const void *) (uintptr_t) sKeep.dl[k].words.w1, sKeep.v, sizeof(sKeep.v));
+                            sKeep.drawn = TRUE;
+                        }
+                    }
+                    sKeep.y = shadowPos[1];
+                    sKeep.layer = layer;
+                }
+            }
+        }
         if (shadowList != NULL) {
             mtx = alloc_display_list(sizeof(*mtx));
             gMatStackIndex++;
@@ -1106,13 +1166,7 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
             mtxf_mul(gMatStack[gMatStackIndex], mtxf, *gCurGraphNodeCamera->matrixPtr);
             mtxf_to_mtx(mtx, gMatStack[gMatStackIndex]);
             gMatStackFixed[gMatStackIndex] = mtx;
-            if (gShadowAboveWaterOrLava == TRUE) {
-                geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), 4);
-            } else if (gMarioOnIceOrCarpet == 1) {
-                geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), 5);
-            } else {
-                geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), 6);
-            }
+            geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), layer);
             gMatStackIndex--;
         }
     }
