@@ -609,6 +609,74 @@ static s32 bound_side(const struct BoundEntry *e) {
     return 0;
 }
 
+// ---- Cart vertices, copied to HWRAM ----
+// The cart reads at 2.5 times the HWRAM's cost, and every vertex loaded from it was a cache
+// miss or two (about a tenth of the slave SH-2 at the castle grounds: Mario's limbs, objects).
+// Static vertex arrays in the cart (actors, the level bank) are copied into this HWRAM pool
+// the first time they are loaded, and read from the copy after that. The pool fills and stays;
+// it starts over when the cart's data changes (a level bank comes in, the title screen leaves:
+// gSatNativeReset) and when much of what is loaded is not in it (another part of a level).
+// Not while the title screen runs: Goddard's heap is in the cart then, its vertices change.
+#ifndef SAT_VTXCACHE
+#define SAT_VTXCACHE 1
+#endif
+#define VC_VERTS 384  // 6 KB
+#define VC_SLOTS 128  // a power of 2
+#define VC_WINDOW 64  // frames between checks
+struct VcEntry {
+    const Vtx *src;
+    u16 at, n; // in sVcPool
+};
+static Vtx sVcPool[SAT_VTXCACHE ? VC_VERTS : 1] __attribute__((aligned(16))); // a vertex per cache line
+static struct VcEntry sVcTab[SAT_VTXCACHE ? VC_SLOTS : 1];
+static u32 sVcUsed, sVcHits, sVcMisses, sVcFrames;
+
+static void vc_flush(void) {
+    bzero(sVcTab, sizeof(sVcTab));
+    sVcUsed = 0;
+}
+
+// Once a frame: start over if a fair share of the cart vertices went without a copy
+static void vc_frame(void) {
+    if (++sVcFrames >= VC_WINDOW) {
+        if (sVcMisses > sVcHits / 4) {
+            vc_flush();
+        }
+        sVcFrames = sVcHits = sVcMisses = 0;
+    }
+}
+
+// v[0..n) from the cart: the copy, made now if it fits
+static const Vtx *vc_get(const Vtx *v, s32 n) {
+    const uintptr_t a = (uintptr_t) v;
+    struct VcEntry *e = &sVcTab[((a >> 4) ^ (a >> 11)) & (VC_SLOTS - 1)];
+
+    if (e->src == v && e->n >= n) {
+        sVcHits += n;
+        return &sVcPool[e->at];
+    }
+    if (e->src == NULL && sVcUsed + n <= VC_VERTS) {
+        const u32 *src = (const u32 *) v;
+        u32 *dst = (u32 *) &sVcPool[sVcUsed];
+        s32 k;
+
+        for (k = 0; k < n * 4; k += 4) {
+            dst[k] = src[k];
+            dst[k + 1] = src[k + 1];
+            dst[k + 2] = src[k + 2];
+            dst[k + 3] = src[k + 3];
+        }
+        e->src = v;
+        e->at = sVcUsed;
+        e->n = n;
+        sVcUsed += n;
+        sVcHits += n;
+        return (const Vtx *) dst;
+    }
+    sVcMisses += n;
+    return v;
+}
+
 static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     struct XVtx *dst = &sVtx[v0];
     const u32 lit = sGeometryMode & G_LIGHTING;
@@ -657,6 +725,11 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
         gSatDlStats[sDlStat][1] += n;
     }
 #endif
+#endif
+#if SAT_VTXCACHE
+    if ((uintptr_t) v - CART_START < CART_END - CART_START && !gSatNativeOff) {
+        v = vc_get(v, n);
+    }
 #endif
     for (k = 0; k < n; k++) {
         sCullPlane[v0 + k] = 0;
@@ -3635,7 +3708,13 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     if (gSatNativeReset) {
         gSatNativeReset = 0;
         sNatDone = 0; // carved and cleared again by nat_init()
+#if SAT_VTXCACHE
+        vc_flush();
+#endif
     }
+#if SAT_VTXCACHE
+    vc_frame();
+#endif
     if (!gSatNativeOff && nat_init()) {
         nat_frame_start();
     }
