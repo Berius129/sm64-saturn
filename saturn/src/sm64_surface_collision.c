@@ -23,8 +23,9 @@
  */
 // Saturn: one wall of find_wall_collisions_from_list() (its loop body as it was): 1 if it
 // collides (and pushes the position out), 0 if not
+// (depth: the slack of the test along the other axis, -1 for none)
 static s32 wall_one(struct Surface *surf, struct WallCollisionData *data, f32 x, f32 y, f32 z, f32 radius,
-                    s32 xi, s32 yi, s32 zi) {
+                    s32 xi, s32 yi, s32 zi, s32 depth) {
     register f32 offset;
     register f32 px, pz;
     register f32 w1, w2, w3;
@@ -42,6 +43,18 @@ static s32 wall_one(struct Surface *surf, struct WallCollisionData *data, f32 x,
             const s32 lo = a < b ? (a < c ? a : c) : (b < c ? b : c), hi = a > b ? (a > c ? a : c) : (b > c ? b : c);
 
             if (p < lo - 1 || p > hi + 1) {
+                return 0;
+            }
+        }
+        if (depth >= 0) {
+            // Along the other horizontal axis: a hit lies inside the triangle seen along it,
+            // and the plane's offset there is at most radius / |normal|, the normal's part on
+            // that axis being at least 0.707 (walls closer to the other one are x-projected)
+            const s32 axis = (surf->flags & SURFACE_FLAG_X_PROJECTION) ? 0 : 2, p = axis == 2 ? zi : xi;
+            const s32 a = surf->vertex1[axis], b = surf->vertex2[axis], c = surf->vertex3[axis];
+            const s32 lo = a < b ? (a < c ? a : c) : (b < c ? b : c), hi = a > b ? (a > c ? a : c) : (b > c ? b : c);
+
+            if (p < lo - depth || p > hi + depth) {
                 return 0;
             }
         }
@@ -169,14 +182,19 @@ static s32 find_wall_collisions_from_list(struct SurfaceNode *surfaceNode,
     const s32 xi = (s32) x, yi = (s32) y, zi = (s32) z;
 
     // Max collision radius = 200
+    s32 depth;
+
     if (radius > 200.0f) {
         radius = 200.0f;
     }
+    // radius / 0.707 at most, and a unit for the truncated position and one more for rounding
+    depth = (s32) radius;
+    depth += (depth >> 1) + 3;
     while (surfaceNode != NULL) {
         struct Surface *surf = surfaceNode->surface;
 
         surfaceNode = surfaceNode->next;
-        numCols += wall_one(surf, data, x, y, z, radius, xi, yi, zi);
+        numCols += wall_one(surf, data, x, y, z, radius, xi, yi, zi, depth);
     }
     return numCols;
 }
@@ -627,7 +645,7 @@ static s32 find_static_wall_collisions(s32 cellZ, s32 cellX, struct WallCollisio
                 continue;
             }
         }
-        numCols += wall_one(r->surf, data, x, y, z, radius, xi, yi, zi);
+        numCols += wall_one(r->surf, data, x, y, z, radius, xi, yi, zi, -1);
     }
     return numCols;
 }

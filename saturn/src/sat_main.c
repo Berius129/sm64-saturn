@@ -437,8 +437,11 @@ __attribute__((used, noinline, externally_visible)) void sat_pc_sample(uint32_t 
     if (pc - 0x02400000u < 0x400000u) {
         SAT_UNCACHED(&_pc_cart[0])[cpu]++;
     }
-    if (pc - _pc_fine_range[0] < _pc_fine_range[1] - _pc_fine_range[0] && ((pc - _pc_fine_range[0]) >> 4) < PCFINE_BINS) {
-        SAT_UNCACHED(&_pc_fine[0])[(pc - _pc_fine_range[0]) >> 4]++;
+    // (a helper's samples at the call that made them)
+    const uint32_t fpc = _pc_leaf[idx] ? pr : pc;
+
+    if (fpc - _pc_fine_range[0] < _pc_fine_range[1] - _pc_fine_range[0] && ((fpc - _pc_fine_range[0]) >> 4) < PCFINE_BINS) {
+        SAT_UNCACHED(&_pc_fine[0])[(fpc - _pc_fine_range[0]) >> 4]++;
     }
     SAT_UNCACHED(&_pc_own[cpu][0])[_pc_leaf[idx] ? _pc_index(t, pr) : idx]++;
 }
@@ -1003,6 +1006,36 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action, int acti
         vdp1_sync_wait();
         struct SatPolyList polys = *SAT_UNCACHED(&_slave_polys);
         _draw(&polys);
+#if SAT_BENCH_FRAME
+        // What this frame draws, as one number: two builds that draw the same give the same
+        // hash (the thumbnail cannot tell: which framebuffer it reads depends on the timing).
+        // Only what the polygon's kind uses: the rest may be anything (texture addresses move
+        // from build to build; an untextured polygon's texture fields are whatever was there).
+        uint32_t h = 2166136261u;
+#define HASH_BYTES(p, n) do { const uint8_t *b_ = (const uint8_t *) (p); for (uint32_t k_ = 0; k_ < (n); k_++) h = (h ^ b_[k_]) * 16777619u; } while (0)
+
+        for (int i = 0; i < polys.count; i++) {
+            const struct SatPoly *q = &polys.polys[i];
+            const uint8_t kind = (uintptr_t) q->tex > 1 ? 2 : (uint8_t) (uintptr_t) q->tex;
+
+            HASH_BYTES(&kind, 1);
+            HASH_BYTES(q->xy, sizeof(q->xy));
+            HASH_BYTES(&q->depth, sizeof(q->depth));
+            if (kind != 2) {
+                HASH_BYTES(&q->color, sizeof(q->color));
+            } else {
+                HASH_BYTES(q->shade, sizeof(q->shade));
+                HASH_BYTES(&q->tw, 4); // tw, th
+                HASH_BYTES(&q->tfmt, 1);
+                HASH_BYTES(q->crop, (q->tfmt & SAT_TEX_CROP) ? 10 : 2);
+                if (q->tfmt & SAT_TEX_TINT) {
+                    HASH_BYTES(&q->tint, 1);
+                }
+            }
+        }
+#undef HASH_BYTES
+        BLOG("hash polys %08lX (%i)\n", h, polys.count);
+#endif
     }
 
     if (!SAT_DEBUG_TEXT) {

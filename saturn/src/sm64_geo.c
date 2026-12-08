@@ -809,7 +809,7 @@ static s32 geo_fix_scale(struct GeoFix *c, Vec3f scale) {
     for (i = 0; i < 3; i++) {
         s32 k;
 
-        if (scale[i] == 1.0f) {
+        if (((const u32 *) scale)[i] == 0x3F800000) { // 1.0f, without a soft-float compare
             continue;
         }
         if (!geo_fix(scale[i], 24, &k)) {
@@ -1229,6 +1229,28 @@ static s32 sCullIndex = -1;
 static u32 sCullFovBits;
 static s32 sCullSlope; // tan(half the fov), 16.16
 
+// A float's bits as an integer (truncated, as a (s32) cast) if within +-30000: FALSE if not.
+// Integer work only: the soft-float compares and conversion cost more than the rest of the test.
+static inline s32 f32_bits_to_int30000(u32 u, s32 *out) {
+    const u32 a = u & 0x7FFFFFFF;
+    s32 v;
+
+    if (a > 0x46EA6000) { // 30000.0f (NaN too)
+        return FALSE;
+    }
+    if (a < 0x3F800000) { // under 1
+        v = 0;
+    } else {
+        v = (s32) (((a & 0x7FFFFF) | 0x800000) >> (150 - (a >> 23)));
+    }
+    *out = (u & 0x80000000) ? -v : v;
+    return TRUE;
+}
+
+// obj_is_in_view()'s answer known from obj_surely_out_of_view() (in with a margin to spare),
+// for the object geo_process_object() is on
+static s32 sCullSurelyIn;
+
 static s32 obj_surely_out_of_view(struct GraphNodeObject *node) {
     Mat4 *const parent = &gMatStack[gMatStackIndex];
     struct GraphNode *geo = node->sharedChild;
@@ -1261,13 +1283,11 @@ static s32 obj_surely_out_of_view(struct GraphNodeObject *node) {
         sCullSlope = (s32) (sins(halfFov) / coss(halfFov) * 65536.0f);
         sCullFovBits = fov.u;
     }
+    sCullSurelyIn = FALSE;
     for (j = 0; j < 3; j++) {
-        const f32 c = node->pos[j];
-
-        if (c > 30000.0f || c < -30000.0f) {
+        if (!f32_bits_to_int30000(((const u32 *) node->pos)[j], &p[j])) {
             return FALSE; // let the original sort it out
         }
-        p[j] = (s32) c;
     }
     for (j = 0; j < 3; j++) {
         const s64 sum = (s64) p[0] * sCullMtx[0][j] + (s64) p[1] * sCullMtx[1][j] + (s64) p[2] * sCullMtx[2][j];
@@ -1282,7 +1302,13 @@ static s32 obj_surely_out_of_view(struct GraphNodeObject *node) {
         return TRUE;
     }
     edge = (s32) (((s64) -t[2] * sCullSlope) >> 16);
-    return t[0] > edge + r || t[0] < -edge - r;
+    if (t[0] > edge + r || t[0] < -edge - r) {
+        return TRUE;
+    }
+    // In by twice the margin all round: obj_is_in_view() would say so
+    r -= 3 * CULL_MARGIN;
+    sCullSurelyIn = t[2] < -100 + r && t[2] > -20000 - r && t[0] < edge + r && t[0] > -edge - r;
+    return FALSE;
 }
 
 /**
@@ -1295,12 +1321,20 @@ static void geo_process_object(struct Object *node) {
     if (node->header.gfx.areaIndex == gCurGraphNodeRoot->areaIndex) {
         // Saturn: out of view, from the position alone (see obj_surely_out_of_view()); what the
         // original does for such an object besides is kept
-        if (node->header.gfx.throwMatrix == NULL && obj_surely_out_of_view(&node->header.gfx)) {
+        s32 surelyIn = FALSE;
+
+        if (node->header.gfx.throwMatrix == NULL) {
+            const s32 out = obj_surely_out_of_view(&node->header.gfx);
+
+            surelyIn = sCullSurelyIn;
+            sCullSurelyIn = FALSE;
+            if (out) {
             if (node->header.gfx.animInfo.curAnim != NULL) {
                 geo_set_animation_globals(&node->header.gfx.animInfo, hasAnimation);
             }
             gCurrAnimType = ANIM_TYPE_NONE;
             return;
+            }
         }
         // Saturn: in fixed point when it fits (see geo_object_fix()), else as the original
         if (node->header.gfx.throwMatrix != NULL || !geo_object_fix(gMatStackIndex, node)) {
@@ -1315,9 +1349,10 @@ static void geo_process_object(struct Object *node) {
                 mtxf_mul(gMatStack[gMatStackIndex + 1], mtxf, gMatStack[gMatStackIndex]);
             }
 
-            // Saturn: a scale of 1 changes nothing
-            if (node->header.gfx.scale[0] != 1.0f || node->header.gfx.scale[1] != 1.0f
-                || node->header.gfx.scale[2] != 1.0f) {
+            // Saturn: a scale of 1 changes nothing (the bits of 1.0f: no soft-float compare)
+            const u32 *const sc = (const u32 *) node->header.gfx.scale;
+
+            if ((sc[0] ^ 0x3F800000) | (sc[1] ^ 0x3F800000) | (sc[2] ^ 0x3F800000)) {
                 mtxf_scale_vec3f(gMatStack[gMatStackIndex + 1], gMatStack[gMatStackIndex + 1],
                                  node->header.gfx.scale);
             }
@@ -1331,7 +1366,7 @@ static void geo_process_object(struct Object *node) {
         if (node->header.gfx.animInfo.curAnim != NULL) {
             geo_set_animation_globals(&node->header.gfx.animInfo, hasAnimation);
         }
-        if (obj_is_in_view(&node->header.gfx, gMatStack[gMatStackIndex])) {
+        if (surelyIn || obj_is_in_view(&node->header.gfx, gMatStack[gMatStackIndex])) {
             Mtx *mtx = alloc_display_list(sizeof(*mtx));
 
             geo_to_mtx(gMatStackIndex, mtx);

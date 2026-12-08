@@ -132,7 +132,9 @@ static s32 throttle_level(struct Object *o) {
 
 void __wrap_cur_obj_update(void) {
     struct Object *o = gCurrentObject;
-    const u32 phase = gGlobalTimer + ((uintptr_t) o >> 7);
+    // (by its place in the pool, not its address: the pool moves with every build, and with it
+    // the frames far objects ran on, so two builds played differently)
+    const u32 phase = gGlobalTimer + (u32) (o - gObjectPool);
 
     // Near: every frame. Beyond THROTTLE_DIST: even phases. Beyond twice: one phase in four.
     // Never during cutscenes (the intro's Lakitu and his cloud moved in jerks)
