@@ -17,6 +17,7 @@
 #include "game/print.h"
 #include "game/rendering_graph_node.h"
 #include "game/shadow.h"
+#include "sat_fbits.h"
 #include "sm64.h"
 
 /**
@@ -1231,20 +1232,11 @@ static s32 sCullSlope; // tan(half the fov), 16.16
 
 // A float's bits as an integer (truncated, as a (s32) cast) if within +-30000: FALSE if not.
 // Integer work only: the soft-float compares and conversion cost more than the rest of the test.
-static inline s32 f32_bits_to_int30000(u32 u, s32 *out) {
-    const u32 a = u & 0x7FFFFFFF;
-    s32 v;
-
-    if (a > 0x46EA6000) { // 30000.0f (NaN too)
+static inline s32 f32_bits_to_int30000(f32 f, s32 *out) {
+    if ((fbits(f) & 0x7FFFFFFF) > 0x46EA6000) { // 30000.0f (NaN too)
         return FALSE;
     }
-    if (a < 0x3F800000) { // under 1
-        v = 0;
-    } else {
-        v = (s32) (((a & 0x7FFFFF) | 0x800000) >> (150 - (a >> 23)));
-    }
-    *out = (u & 0x80000000) ? -v : v;
-    return TRUE;
+    return ftrunc(f, out);
 }
 
 // obj_is_in_view()'s answer known from obj_surely_out_of_view() (in with a margin to spare),
@@ -1285,7 +1277,7 @@ static s32 obj_surely_out_of_view(struct GraphNodeObject *node) {
     }
     sCullSurelyIn = FALSE;
     for (j = 0; j < 3; j++) {
-        if (!f32_bits_to_int30000(((const u32 *) node->pos)[j], &p[j])) {
+        if (!f32_bits_to_int30000(node->pos[j], &p[j])) {
             return FALSE; // let the original sort it out
         }
     }
