@@ -722,20 +722,53 @@ static s32 geo_fix_translate(const struct GeoFix *p, const s32 *t, struct GeoFix
     return TRUE;
 }
 
-// gMatStack[index] from c, which is kept for it
+// gMatStack[index] from c, which is kept for it. Only what the signature reads ([0][0] and the
+// translation, which objects read too) goes back to float now: the bones under it work from c,
+// and the rest waits for something that reads the floats (geo_sync()).
+static u8 sGeoPartial[32];
+
 static void geo_fix_store(s32 index, struct GeoFix *c) {
     f32(*dst)[4] = gMatStack[index];
+
+    dst[0][0] = geo_float(c->m[0][0], 24);
+    dst[3][0] = geo_float(c->t[0], 16);
+    dst[3][1] = geo_float(c->t[1], 16);
+    dst[3][2] = geo_float(c->t[2], 16);
+    geo_fix_sign(c, dst);
+    sGeoPartial[index] = TRUE;
+}
+
+// The rest of gMatStack[index], if geo_fix_store() left it out and nothing replaced the matrix
+// since (its signature still matches)
+static void geo_sync(s32 index) {
+    if (sGeoPartial[index]) {
+        const struct GeoFix *c = &sGeoFix[index];
+        f32(*dst)[4] = gMatStack[index];
+        s32 i;
+
+        sGeoPartial[index] = FALSE;
+        if (!geo_fix_matches(c, dst)) {
+            return;
+        }
+        for (i = 0; i < 3; i++) {
+            if (i != 0) {
+                dst[i][0] = geo_float(c->m[i][0], 24);
+            }
+            dst[i][1] = geo_float(c->m[i][1], 24);
+            dst[i][2] = geo_float(c->m[i][2], 24);
+            dst[i][3] = 0.0f;
+        }
+        dst[3][3] = 1.0f;
+    }
+}
+
+// Every matrix on the stack (a held object reads its holder's, further down)
+static void geo_sync_all(void) {
     s32 i;
 
-    for (i = 0; i < 3; i++) {
-        dst[i][0] = geo_float(c->m[i][0], 24);
-        dst[i][1] = geo_float(c->m[i][1], 24);
-        dst[i][2] = geo_float(c->m[i][2], 24);
-        dst[i][3] = 0.0f;
-        dst[3][i] = geo_float(c->t[i], 16);
+    for (i = 0; i <= gMatStackIndex + 1 && i < 32; i++) {
+        geo_sync(i);
     }
-    dst[3][3] = 1.0f;
-    geo_fix_sign(c, dst);
 }
 
 // The display list matrix (guMtxF2L's layout: integer halves, then fraction halves, row by row)
@@ -791,12 +824,20 @@ static s32 geo_fix_scale(struct GeoFix *c, Vec3f scale) {
 
 // gMatStack[index + 1] = mtxf_rotate_xyz_and_translate(translation, rotation) * gMatStack[index],
 // and its display list matrix in *mtx; FALSE if it cannot be done in fixed point
-static s32 geo_bone_fix(s32 index, Vec3f translation, Vec3s rotation, Mtx *mtx) {
+// The translation is itrans (whole units) if not NULL, else translation.
+static s32 geo_bone_fix(s32 index, Vec3f translation, const s16 *itrans, Vec3s rotation, Mtx *mtx) {
     struct GeoFix *p, *c = &sGeoFix[index + 1];
     s32 sx, cx, sy, cy, sz, cz, r[3][3], t[3];
 
-    if (!geo_fix_get(index, &p) || !geo_fix(translation[0], 16, &t[0]) || !geo_fix(translation[1], 16, &t[1])
-        || !geo_fix(translation[2], 16, &t[2])) {
+    if (!geo_fix_get(index, &p)) {
+        return FALSE;
+    }
+    if (itrans != NULL) {
+        t[0] = (s32) itrans[0] << 16;
+        t[1] = (s32) itrans[1] << 16;
+        t[2] = (s32) itrans[2] << 16;
+    } else if (!geo_fix(translation[0], 16, &t[0]) || !geo_fix(translation[1], 16, &t[1])
+               || !geo_fix(translation[2], 16, &t[2])) {
         return FALSE;
     }
     // The table values are within [-1, 1]: they always fit
@@ -898,9 +939,15 @@ static void geo_process_animated_part(struct GraphNodeAnimatedPart *node) {
     Vec3s rotation;
     Vec3f translation;
     Mtx *matrixPtr = alloc_display_list(sizeof(*matrixPtr));
+    // Most bones only rotate: their translation stays the node's, in whole units, and needs no
+    // float math (each conversion and addition is a soft-float call)
+    const s32 intTrans = gCurrAnimType != ANIM_TYPE_TRANSLATION && gCurrAnimType != ANIM_TYPE_LATERAL_TRANSLATION
+                         && gCurrAnimType != ANIM_TYPE_VERTICAL_TRANSLATION;
 
     vec3s_copy(rotation, gVec3sZero);
-    vec3f_set(translation, node->translation[0], node->translation[1], node->translation[2]);
+    if (!intTrans) {
+        vec3f_set(translation, node->translation[0], node->translation[1], node->translation[2]);
+    }
     if (gCurrAnimType == ANIM_TYPE_TRANSLATION) {
         translation[0] += gCurrAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
                           * gCurrAnimTranslationMultiplier;
@@ -939,9 +986,13 @@ static void geo_process_animated_part(struct GraphNodeAnimatedPart *node) {
         rotation[1] = gCurrAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)];
         rotation[2] = gCurrAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)];
     }
-    if (geo_bone_fix(gMatStackIndex, translation, rotation, matrixPtr)) {
+    if (geo_bone_fix(gMatStackIndex, translation, intTrans ? node->translation : NULL, rotation, matrixPtr)) {
         gMatStackIndex++;
     } else {
+        if (intTrans) {
+            vec3f_set(translation, node->translation[0], node->translation[1], node->translation[2]);
+        }
+        geo_sync(gMatStackIndex);
         mtxf_rotate_xyz_and_translate(matrix, translation, rotation);
         mtxf_mul(gMatStack[gMatStackIndex + 1], matrix, gMatStack[gMatStackIndex]);
         gMatStackIndex++;
@@ -1403,6 +1454,10 @@ enum { GEOP_OBJECT, GEOP_BACKGROUND, GEOP_GENERATED, GEOP_SHADOW, GEOP_ANIMATED,
 u32 gSatGeoTicks[GEOP_COUNT];
 static u8 sGeoDepth[GEOP_COUNT];
 unsigned short sat_ticks(void);
+#ifndef SAT_INSTR
+#define SAT_INSTR 0
+#endif
+#if SAT_INSTR
 #define GEO_TIMED(kind, call)                                                                      \
     do {                                                                                           \
         if (sGeoDepth[kind]++ == 0) {                                                              \
@@ -1414,6 +1469,9 @@ unsigned short sat_ticks(void);
         }                                                                                          \
         sGeoDepth[kind]--;                                                                         \
     } while (0)
+#else
+#define GEO_TIMED(kind, call) call
+#endif
 
 void geo_process_node_and_siblings(struct GraphNode *firstNode) {
     s16 iterateChildren = TRUE;
@@ -1431,6 +1489,14 @@ void geo_process_node_and_siblings(struct GraphNode *firstNode) {
             if (curGraphNode->flags & GRAPH_RENDER_CHILDREN_FIRST) {
                 geo_try_process_children(curGraphNode);
             } else {
+                // Bones and objects keep their parents' matrices in fixed point; anything else
+                // may read the floats (geo_fix_store())
+                if (curGraphNode->type == GRAPH_NODE_TYPE_HELD_OBJ) {
+                    geo_sync_all();
+                } else if (curGraphNode->type != GRAPH_NODE_TYPE_ANIMATED_PART
+                           && curGraphNode->type != GRAPH_NODE_TYPE_DISPLAY_LIST) {
+                    geo_sync(gMatStackIndex);
+                }
                 switch (curGraphNode->type) {
                     case GRAPH_NODE_TYPE_ORTHO_PROJECTION:
                         geo_process_ortho_projection((struct GraphNodeOrthoProjection *) curGraphNode);

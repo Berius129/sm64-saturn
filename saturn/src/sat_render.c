@@ -118,8 +118,8 @@ struct tex_entry {
 
 // In LWRAM: HWRAM is full, and this is read once per textured polygon
 static struct tex_entry _tex[TEX_CACHE_SIZE] SAT_LWRAM;
-// Hash chains over _tex: index + 1, 0 = empty
-static uint16_t _tex_hash[TEX_HASH_SIZE] SAT_LWRAM;
+// Hash chains over _tex: index + 1, 0 = empty. In HWRAM: every textured polygon looks here first
+static uint16_t _tex_hash[TEX_HASH_SIZE];
 // Live entries, chained in VRAM order (anext/aprev) from _tex_first to _tex_last; free ones
 // chained from _tex_free. Allocation sweeps VRAM like a clock hand: at _tex_cursor, before
 // entry _tex_hand (all index + 1, 0: none).

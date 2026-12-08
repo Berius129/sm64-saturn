@@ -96,6 +96,7 @@ struct SatPoly {
 struct SatPolyList {
     struct SatPoly *polys;
     int count;
+    int cap; // room in polys (the HWRAM list holds fewer than SAT_MAX_POLYS)
     // Tiled triangles the slave left to the master (sm64_tile_deferred())
     const void *deferred;
     int deferred_count;
@@ -159,7 +160,7 @@ void sat_show_profile(const char *const *names, const unsigned int *ticks, const
 // Draws the frame the slave SH-2 interpreted last and starts it on this display list.
 void sat_present(const void *displayList);
 // Ticks spent since the last call (clears them). Only while the slave is idle.
-enum { SAT_TICKS_WAIT, SAT_TICKS_SUBMIT, SAT_TICKS_EXPORT, SAT_TICKS_TILE, SAT_TICKS_VDP1, SAT_TICKS_FRAME, SAT_TICKS_COUNT };
+enum { SAT_TICKS_WAIT, SAT_TICKS_SUBMIT, SAT_TICKS_EXPORT, SAT_TICKS_TILE, SAT_TICKS_VDP1, SAT_TICKS_FRAME, SAT_TICKS_POLYS, SAT_TICKS_COUNT };
 void sat_frame_ticks(unsigned int ticks[SAT_TICKS_COUNT]);
 
 // Decomp side (sm64_init.c)

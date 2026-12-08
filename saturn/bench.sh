@@ -21,8 +21,11 @@ build() {
 }
 
 mkdir -p build
-# Decomp + Saturn layer objects (incremental)
-./build_objs.sh > build/bench-objs.log 2>&1 || { tail -20 build/bench-objs.log; exit 1; }
+# Decomp + Saturn layer objects (incremental), timed in detail unless INSTR=0 is given
+INSTR=1
+for v in "${VARS[@]}"; do [[ "$v" == INSTR=* ]] && INSTR="${v#INSTR=}"; done
+VARS+=(INSTR="$INSTR")
+INSTR="$INSTR" ./build_objs.sh > build/bench-objs.log 2>&1 || { tail -20 build/bench-objs.log; exit 1; }
 echo 0 > build/pcprof_symtab.h # empty table for the first build
 echo 0, 0 > build/pcprof_fine.h
 build

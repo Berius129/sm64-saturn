@@ -161,8 +161,11 @@ Frame time in Mednafen (24 fps is 41.7 ms):
 | Intro, Peach close-up | ~75 |
 | Title screen, Mario's head | ~133 |
 
-`saturn/bench.sh <frame> [WARP=<frame>] [LEVELWARP=<level>] [PCPROF=1]` builds an unattended
-version (no menus, no audio), runs it to that frame and prints a profile per subsystem.
+`saturn/bench.sh <frame> [WARP=<frame>] [LEVELWARP=<level>] [PCPROF=1] [INSTR=0|2]` builds an
+unattended version (no menus, no audio), runs it to that frame and prints a profile per
+subsystem. The detailed timers (`INSTR=1`, the default there) cost the slave about 3 ms, so
+normal builds leave them out: `INSTR=0` measures the game as it ships, `INSTR=2` adds the time
+per object behavior.
 
 ## Limitations
 

@@ -56,27 +56,78 @@ struct GraphNodeLevelOfDetail *__wrap_init_graph_node_render_range(struct AllocO
 
 #define THROTTLE_DIST 2500.0f
 #ifndef SAT_BHV_STATS
-#define SAT_BHV_STATS 0
+#define SAT_BHV_STATS (SAT_INSTR >= 2) // bench.sh INSTR=2: time per behavior
 #endif
 
 void __real_cur_obj_update(void);
 
+// All in integers: on the SH-2 every float operation is a soft-float call, and this runs for
+// most objects every frame (it was ~8 calls each, 3-8% of the master SH-2).
+
+// A float's bits. For floats >= 0 the bits order as the values do.
+static inline s32 f_bits(f32 f) {
+    union {
+        f32 f;
+        s32 i;
+    } u;
+
+    u.f = f;
+    return u.i;
+}
+
+static const u32 sPow2[32] = {
+    1u << 0,  1u << 1,  1u << 2,  1u << 3,  1u << 4,  1u << 5,  1u << 6,  1u << 7,
+    1u << 8,  1u << 9,  1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15,
+    1u << 16, 1u << 17, 1u << 18, 1u << 19, 1u << 20, 1u << 21, 1u << 22, 1u << 23,
+    1u << 24, 1u << 25, 1u << 26, 1u << 27, 1u << 28, 1u << 29, 1u << 30, 1u << 31,
+};
+
+// A coordinate truncated to an integer, inline (no __fixsfsi call). The SH-2 has no variable
+// shift: the right shift is the high word of a multiply. Clamped at 2^23, far beyond any level.
+static inline s32 f_int(f32 f) {
+    const u32 u = (u32) f_bits(f);
+    const s32 e = (s32) ((u >> 23) & 0xFF) - 127;
+    u32 m;
+
+    if (e < 0) {
+        return 0;
+    }
+    m = e >= 23 ? 0x800000u : (u32) (((u64) ((u & 0x7FFFFF) | 0x800000) * sPow2[32 - (23 - e)]) >> 32);
+    return (s32) u < 0 ? -(s32) m : (s32) m;
+}
+
+static inline s32 i_abs(s32 a) {
+    return a < 0 ? -a : a;
+}
+
+#define THROTTLE_BITS f_bits(THROTTLE_DIST)
+#define THROTTLE2_BITS f_bits(THROTTLE_DIST * 2)
+
 // How far from Mario, and from the camera: what moves near the camera (Lakitu, who follows
-// it; the intro's flight) stays smooth even far from Mario
-static f32 throttle_dist(struct Object *o) {
-    f32 dx, dz, d, c;
+// it; the intro's flight) stays smooth even far from Mario. Returns 2 beyond twice
+// THROTTLE_DIST from both, 1 beyond THROTTLE_DIST, else 0.
+static s32 throttle_level(struct Object *o) {
+    const s32 x = f_int(o->oPosX), z = f_int(o->oPosZ);
+    const s32 c = i_abs(x - f_int(gLakituState.curPos[0])) + i_abs(z - f_int(gLakituState.curPos[2]));
+    s32 dm; // from Mario: 2, 1 or 0, as the return value
 
     if (o->oFlags & OBJ_FLAG_COMPUTE_DIST_TO_MARIO) {
-        d = o->oDistanceToMario;
+        const s32 b = f_bits(o->oDistanceToMario); // a distance: >= 0
+
+        dm = b > THROTTLE2_BITS ? 2 : (b > THROTTLE_BITS ? 1 : 0);
     } else {
-        dx = o->oPosX - gMarioObject->oPosX;
-        dz = o->oPosZ - gMarioObject->oPosZ;
-        d = (dx < 0 ? -dx : dx) + (dz < 0 ? -dz : dz);
+        const s32 d = i_abs(x - f_int(gMarioObject->oPosX)) + i_abs(z - f_int(gMarioObject->oPosZ));
+
+        dm = d > (s32) (THROTTLE_DIST * 2) ? 2 : (d > (s32) THROTTLE_DIST ? 1 : 0);
     }
-    dx = o->oPosX - gLakituState.curPos[0];
-    dz = o->oPosZ - gLakituState.curPos[2];
-    c = (dx < 0 ? -dx : dx) + (dz < 0 ? -dz : dz);
-    return c < d ? c : d;
+    // The nearer of the two decides
+    if (c <= (s32) THROTTLE_DIST) {
+        return 0;
+    }
+    if (c <= (s32) (THROTTLE_DIST * 2)) {
+        return dm > 1 ? 1 : dm;
+    }
+    return dm;
 }
 
 void __wrap_cur_obj_update(void) {
@@ -88,9 +139,9 @@ void __wrap_cur_obj_update(void) {
     if ((phase & 3) != 0 && o != gMarioObject && gMarioObject != NULL && o->collisionData == NULL
         && (gCamera == NULL || gCamera->cutscene == 0)
         && !(o->oFlags & OBJ_FLAG_ACTIVE_FROM_AFAR) && o->oHeldState == HELD_FREE) {
-        const f32 d = throttle_dist(o);
+        const s32 level = throttle_level(o);
 
-        if (d > THROTTLE_DIST * 2 || ((phase & 1) && d > THROTTLE_DIST)) {
+        if (level == 2 || ((phase & 1) && level == 1)) {
             return;
         }
     }

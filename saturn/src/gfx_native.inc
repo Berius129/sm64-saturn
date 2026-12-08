@@ -504,6 +504,11 @@ void sm64_nat_dump(u32 lo, u32 hi, void (*out)(u32 dl, u32 key, s32 state, u32 n
     }
 }
 
+#if SAT_INSTR
+#define NAT_TRI_COUNT(x) x
+#else
+#define NAT_TRI_COUNT(x) ((void) 0)
+#endif
 u32 gSatNatTri[12]; // bench, per frame: vertices, triangles, clipped (general), culled, big (general), fast; ticks: boxes, vertices, triangles, all
 static void nat_frame_start(void) {
     bzero(gSatNatTri, sizeof(gSatNatTri));
@@ -737,8 +742,8 @@ static void nat_draw(const struct NatMesh *m) {
         }
         gSatNatStats[0]++;
         sVerts += ch->nv;
-        gSatNatTri[0] += ch->nv;
-        gSatNatTri[1] += ch->nt;
+        NAT_TRI_COUNT(gSatNatTri[0] += ch->nv);
+        NAT_TRI_COUNT(gSatNatTri[1] += ch->nt);
         for (i = 0; i < ch->nv; i++, pv += 3) {
             struct NatX *d = &sNatX[i];
             const s32 *mx = sXf[0];
@@ -793,7 +798,7 @@ static void nat_draw(const struct NatMesh *m) {
                 sTris++;
                 if (x[0]->out | x[1]->out | x[2]->out) {
                     if (!(x[0]->out & x[1]->out & x[2]->out)) {
-                        gSatNatTri[2]++;
+                        NAT_TRI_COUNT(gSatNatTri[2]++);
                         nat_general(t, x);
                     }
                     continue;
@@ -804,18 +809,18 @@ static void nat_draw(const struct NatMesh *m) {
                     || (x[0]->x < -w && x[1]->x < -w && x[2]->x < -w) || (x[0]->x > w && x[1]->x > w && x[2]->x > w)
                     || (x[0]->y < -h && x[1]->y < -h && x[2]->y < -h) || (x[0]->y > h && x[1]->y > h && x[2]->y > h)) {
                     sCulled++;
-                    gSatNatTri[3]++;
+                    NAT_TRI_COUNT(gSatNatTri[3]++);
                     continue;
                 }
                 if (iabs(cross) > SPLIT_SIMPLE_AREA2) {
-                    gSatNatTri[4]++;
+                    NAT_TRI_COUNT(gSatNatTri[4]++);
                     nat_general(t, x);
                     continue;
                 }
-                if (sPolyCount >= SAT_MAX_POLYS) {
+                if (!POLY_ROOM(1)) {
                     break;
                 }
-                gSatNatTri[5]++;
+                NAT_TRI_COUNT(gSatNatTri[5]++);
                 p = &sPolys[sPolyCount++];
                 SHADE_PAIR(p, 0) = ((u32) t->shade[0] << 16) | t->shade[1];
                 SHADE_PAIR(p, 2) = ((u32) t->shade[2] << 16) | t->shade[2];
@@ -838,7 +843,7 @@ static void nat_draw(const struct NatMesh *m) {
             }
         }
     }
-    for (ci = 0; ci < m->nsprites && sPolyCount < SAT_MAX_POLYS; ci++) {
+    for (ci = 0; ci < m->nsprites && POLY_ROOM(1); ci++) {
         const struct NatSprite *sp = &m->sprites[ci];
         struct SatPoly *p = &sPolys[sPolyCount];
         u32 nearest = 0xFFFFFFFF;

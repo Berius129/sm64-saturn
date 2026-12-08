@@ -7,6 +7,7 @@
 #include "engine/graph_node.h"
 #include "game/camera.h"
 #include "game/memory.h"
+#include "game/game_init.h"
 #include "sat_bridge.h"
 
 #define REPORT_FRAMES 30
@@ -74,6 +75,10 @@ static u16 sLevelStart;
 static u16 sRenderStart;
 static u32 sFrames;
 
+#ifndef SAT_INSTR
+#define SAT_INSTR 0
+#endif
+#if SAT_INSTR
 #define MEASURE(id, call)                                                                          \
     do {                                                                                           \
         u16 t0_ = sat_ticks();                                                                     \
@@ -81,6 +86,9 @@ static u32 sFrames;
         sTicks[id] += (u16) (sat_ticks() - t0_);                                                   \
         sCalls[id]++;                                                                              \
     } while (0)
+#else
+#define MEASURE(id, call) call
+#endif
 
 void profiler_log_thread5_time(enum ProfilerGameEvent eventID) {
     switch (eventID) {
@@ -107,6 +115,17 @@ void sm64_profile_frame(void) {
     const u32 *gfxCount = SAT_UNCACHED(&gSatGfxCount[0]);
     unsigned int ticks[SAT_TICKS_COUNT];
 
+#if SAT_INSTR // bench builds
+    {
+        extern int sat_gfx_peak;
+        const s32 used = (s32) ((u8 *) gDisplayListHead - (u8 *) gGfxPool->buffer)
+                         + (s32) ((u8 *) (gGfxPool->buffer + GFX_POOL_SIZE) - (u8 *) gGfxPoolEnd);
+
+        if (used > sat_gfx_peak) {
+            sat_gfx_peak = used;
+        }
+    }
+#endif
     if (++sFrames < REPORT_FRAMES) {
         return;
     }
@@ -115,6 +134,7 @@ void sm64_profile_frame(void) {
     sTicks[P_SUBMIT] = ticks[SAT_TICKS_SUBMIT];
     sTicks[P_EXPORT] = ticks[SAT_TICKS_EXPORT];
     sTicks[P_VDP1] = ticks[SAT_TICKS_VDP1];
+    sCalls[P_VDP1] = ticks[SAT_TICKS_POLYS]; // calls column: polygons
     sTicks[P_TILE] = ticks[SAT_TICKS_TILE];
     sCalls[P_TILE] = gSatTileShare * REPORT_FRAMES; // calls column: the share, out of 256
     sTicks[P_FRAME] = ticks[SAT_TICKS_FRAME];

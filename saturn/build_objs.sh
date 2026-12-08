@@ -40,6 +40,16 @@ DATA="data/behavior_data.c levels/scripts.c
   build/us/assets/mario_anim_data.c build/us/assets/demo_data.c"
 
 mkdir -p "$OUT"
+# INSTR=1 (bench.sh) times the renderer and the game loop in detail (the profile's breakdown
+# rows); without it those timers stay out of the hot loops. Switching rebuilds what uses it.
+INSTR="${INSTR:-0}"
+CFLAGS+=(-DSAT_INSTR="$INSTR")
+if [ "$(cat "$OUT/.instr" 2>/dev/null)" != "$INSTR" ]; then
+    for f in $(grep -l SAT_INSTR ../saturn/src/sm64_*.c); do
+        rm -f "$OUT/src_$(basename "${f%.c}").o"
+    done
+    echo "$INSTR" > "$OUT/.instr"
+fi
 fail=0
 for f in $LOGIC $ULTRA $SATURN $DATA; do
     g="${f#build/us/}"; g="${g#build/us-notex/}"; g="${g#../saturn/}"

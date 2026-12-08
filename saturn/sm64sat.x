@@ -60,6 +60,18 @@ SECTIONS
      *libsm64.a:src_game_behavior_actions.o(.text .text.*)
      *libsm64.a:src_game_obj_behaviors.o(.text .text.*)
      *libsm64.a:src_game_obj_behaviors_2.o(.text .text.*)
+     /* Code that rarely runs, or not in the levels ported (Mario's cutscene actions, dialogs and
+      * the pause menu, the file and act selectors, snow and bubbles, what only loading a level
+      * runs): its HWRAM holds the polygon buffers instead (sm64_gfx.c) */
+     *libsm64.a:src_game_mario_actions_cutscene.o(.text .text.*)
+     *libsm64.a:src_game_ingame_menu.o(.text .text.*)
+     *libsm64.a:src_menu_file_select.o(.text .text.*)
+     *libsm64.a:src_menu_star_select.o(.text .text.*)
+     *libsm64.a:src_game_debug.o(.text .text.*)
+     *libsm64.a:src_game_envfx_snow.o(.text .text.*)
+     *libsm64.a:src_game_envfx_bubbles.o(.text .text.*)
+     *libsm64.a:src_game_macro_special_objects.o(.text .text.*)
+     *libsm64.a:src_engine_geo_layout.o(.text .text.*)
      . = ALIGN (2048);
      PROVIDE (___cart_end = .);
   } > cart

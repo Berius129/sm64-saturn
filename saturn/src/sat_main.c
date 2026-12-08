@@ -101,7 +101,7 @@ const unsigned int sat_debug_health = SAT_DEBUG_HEALTH;
 #define SAT_DLDUMP 0
 #endif
 #ifndef SAT_BHV_STATS
-#define SAT_BHV_STATS 0
+#define SAT_BHV_STATS (SAT_INSTR >= 2) // INSTR=2: time per object behavior (sm64_lod.c)
 #endif
 
 static uint32_t _ticks_to_us(uint32_t ticks) {
@@ -214,11 +214,11 @@ static uint32_t _mem_ticks(volatile uint32_t *p, bool write) {
 
     if (write) {
         for (int i = 0; i < 4096; i++) {
-            p[i] = i;
+            p[i & 2047] = i;
         }
     } else {
         for (int i = 0; i < 4096; i++) {
-            sum += p[i];
+            sum += p[i & 2047];
         }
     }
     __asm__ volatile("" ::"r"(sum));
@@ -226,7 +226,7 @@ static uint32_t _mem_ticks(volatile uint32_t *p, bool write) {
 }
 
 static void _mem_bench(void) {
-    static uint32_t hw[4096];
+    static uint32_t hw[2048]; // read twice: HWRAM is short
     static uint32_t lw[4096] SAT_LWRAM;
     extern uint8_t __cart_start[];
     volatile uint32_t *const cart = (volatile uint32_t *) (__cart_start + 0x100000);
@@ -747,6 +747,9 @@ void sat_save_write(const void *buf, unsigned int size) {
     BUP_WRITE(0, &dir, data, 0); // 0: overwrite the old file
 }
 
+#if SAT_BENCH_FRAME || SAT_INSTR
+int sat_poly_peak, sat_gfx_peak; // bench: the most polygons in a frame; the most of a display list pool used, bytes
+#endif
 static void _draw(struct SatPolyList *polys) {
     const uint16_t t0 = cpu_frt_count_get();
     // The polygons are in the list the slave filled two frames ago as well
@@ -758,6 +761,12 @@ static void _draw(struct SatPolyList *polys) {
     sat_render_submit();
     _frame_ticks[SAT_TICKS_TILE] += (uint16_t) (tt - t0);
     _frame_ticks[SAT_TICKS_VDP1] += (uint16_t) (t1 - tt);
+    _frame_ticks[SAT_TICKS_POLYS] += polys->count; // not ticks: the polygons, for the profile
+#if SAT_BENCH_FRAME
+    if (polys->count > sat_poly_peak) {
+        sat_poly_peak = polys->count;
+    }
+#endif
     _frame_ticks[SAT_TICKS_SUBMIT] += (uint16_t) (cpu_frt_count_get() - t1);
 }
 
@@ -895,6 +904,7 @@ static void _bench_check(void) {
 
         BLOG("frame %lu nivel %i polys %i dibujados %i\n", _frame, _level, sat_render_stats[0],
              sat_render_stats[3]);
+        BLOG("picos polys %i pool gfx %i bytes\n", sat_poly_peak, sat_gfx_peak);
         {
             extern uint32_t gSatDlStats[48][3];
 

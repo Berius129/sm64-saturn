@@ -69,13 +69,25 @@ struct TexInfo {
 #define CLAMP_T 2
 
 // Two lists: while one is filled, the master SH-2 is still turning the previous frame's into
-// VDP1 commands
+// VDP1 commands. Each frame's list goes in HWRAM while it fits (most frames): the slave writes
+// it and the master reads it back two to three times faster than from LWRAM, where a frame
+// that needs more polygons goes, or moves when it runs out (poly_spill()).
+#define POLY_HOT 1000
+// The most one step appends at once: a triangle's tiles (MAX_TILE_CELLS) and what goes under them
+#define POLY_STEP_MAX 200
+static struct SatPoly sPolyHot[2][POLY_HOT];
 static struct SatPoly sPolyBuf[2][SAT_MAX_POLYS] SAT_LWRAM;
 static struct SatPoly *sPolys = sPolyBuf[0];
-static s32 sPolyCount;
+static s32 sPolyCount, sPolyCap = SAT_MAX_POLYS;
+static s32 sPolyParity, sPolyLast; // the list being filled (0 or 1); the last frame's count
 static s32 sVerts, sNearRejects, sCoordRejects, sTris, sCulled, sTiles;
 
 s32 gSatDlOverruns;
+// Bench builds (INSTR=1, see build_objs.sh) time the interpreter in detail; the others leave the
+// timers out of the hot loops
+#ifndef SAT_INSTR
+#define SAT_INSTR 0
+#endif
 // Profiling inside the interpreter: ticks spent in vertex/triangle/matrix/other commands,
 // and how many commands/vertices/triangles/tiles were processed (read by sm64_profile.c)
 u32 gSatGfxTicks[5];
@@ -640,9 +652,11 @@ static void cmd_vtx(const Vtx *v, s32 n, s32 v0) {
     sVerts += n;
 #if SAT_LOWTEX
     gSatNatStats[2] += n;
+#if SAT_INSTR
     if (sDlStat >= 0) {
         gSatDlStats[sDlStat][1] += n;
     }
+#endif
 #endif
     for (k = 0; k < n; k++) {
         sCullPlane[v0 + k] = 0;
@@ -1042,10 +1056,25 @@ struct TileCtx {
     u8 drawn[MAX_TILE_CELLS]; // see mark_cells()
     u8 clamped[MAX_GRID];     // the grid corner was pulled back onto a boundary edge
     u16 stamp;
+    s32 cap; // room in the list the tiles go to
 };
 
 enum { CTX_SLAVE, CTX_MASTER };
 static struct TileCtx sTileCtx[2];
+
+// The list in HWRAM ran out: on to the LWRAM one, the polygons so far with it. Indices into
+// sPolys stay valid; pointers into it do not, so callers check for room (POLY_ROOM()) before
+// they take any. FALSE if even that list is full.
+static __attribute__((noinline)) s32 poly_spill(s32 n) {
+    if (sPolys != sPolyBuf[sPolyParity]) {
+        bcopy(sPolys, sPolyBuf[sPolyParity], sPolyCount * sizeof(struct SatPoly));
+        sPolys = sPolyBuf[sPolyParity];
+        sPolyCap = sTileCtx[CTX_SLAVE].cap = SAT_MAX_POLYS;
+    }
+    return sPolyCount + n <= SAT_MAX_POLYS;
+}
+// Room for n more polygons
+#define POLY_ROOM(n) (sPolyCount + (n) <= sPolyCap || poly_spill(n))
 
 // Which tiles a triangle draws
 struct TilePlan {
@@ -1569,7 +1598,7 @@ static s32 tile_emit(struct TileCtx *ctx, const struct TexInfo *ti, const struct
             if (!ctx->drawn[j * cols + i]) {
                 continue;
             }
-            if (c >= SAT_MAX_POLYS) {
+            if (c >= ctx->cap) {
                 goto done;
             }
             // Corners A(0,0) B(w,0) C(w,h) D(0,h)
@@ -1620,7 +1649,7 @@ static s32 tile_emit(struct TileCtx *ctx, const struct TexInfo *ti, const struct
     // draw it after all (it tiles another way, with another grid, or not at all): those showed
     // the sky through the ground, different spots each frame. Not under cut-outs, the HUD and
     // translucent surfaces, whose see-through parts it would fill.
-    if ((skipped || (!ti->cutout && !ti->rim_clear && !ti->ortho && !(ti->fmt & SAT_TEX_XLU))) && c < SAT_MAX_POLYS && !ti->over_shade) {
+    if ((skipped || (!ti->cutout && !ti->rim_clear && !ti->ortho && !(ti->fmt & SAT_TEX_XLU))) && c < ctx->cap && !ti->over_shade) {
         struct TexInfo base;
 
         tex_base(ti, &base);
@@ -1872,7 +1901,7 @@ static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const st
     struct TexInfo rep;
     const struct TexInfo *ti = &sTexInfo; // what the tiles use
 
-    if (sPolyCount >= SAT_MAX_POLYS) {
+    if (!POLY_ROOM(POLY_STEP_MAX)) {
         return;
     }
 #if SAT_LOWTEX
@@ -1967,7 +1996,7 @@ static void draw_textured(const struct XVtx *v0, const struct XVtx *v1, const st
 // for the same reason as simple polygons in draw_textured(): one big triangle sorts at one depth
 static void draw_untextured(const struct TexInfo *ti, const struct XVtx *v0, const struct XVtx *v1,
                             const struct XVtx *v2, s32 screen2, s32 depth) {
-    if (sPolyCount >= SAT_MAX_POLYS) {
+    if (!POLY_ROOM(1)) {
         return;
     }
     if (screen2 > SPLIT_SIMPLE_AREA2 && depth < MAX_SIMPLE_SPLIT_DEPTH) {
@@ -2191,7 +2220,7 @@ static s32 clamp_sprite(const struct XVtx *v0, const struct XVtx *v1, const stru
     u32 nearest = 0xFFFFFFFF;
     s32 k;
 
-    if (det == 0 || sPolyCount >= SAT_MAX_POLYS || w > 255 || h > 255 || (w & 7) != 0) {
+    if (det == 0 || w > 255 || (w & 7) != 0 || !POLY_ROOM(1) || h > 255 || h > 255 || (w & 7) != 0) {
         return FALSE;
     }
     // One color for all three, or the general path (shaded across)
@@ -2304,7 +2333,7 @@ static void draw_tri(const struct XVtx *v0, const struct XVtx *v1, const struct 
                      const struct XVtx *const *nbr, u32 interior) {
     s32 cross;
 
-    if (sPolyCount >= SAT_MAX_POLYS) {
+    if (!POLY_ROOM(1)) {
         return;
     }
     // N64 front faces are counter-clockwise with y up. Screen y points down here, which flips
@@ -2412,9 +2441,21 @@ s32 sm64_tile_deferred(struct SatPolyList *list) {
     const struct DeferredTri *d = (const struct DeferredTri *) list->deferred;
     s32 n = list->count, k;
 
+    sTileCtx[CTX_MASTER].cap = list->cap;
     for (k = 0; k < list->deferred_count && n < SAT_MAX_POLYS; k++, d++) {
         struct TexInfo base;
 
+        // As poly_spill(), here: the list in HWRAM ran out
+        if (n + POLY_STEP_MAX > list->cap && list->cap < SAT_MAX_POLYS) {
+            struct SatPoly *const cold = sPolyBuf[list->polys == sPolyHot[1]];
+
+            bcopy(list->polys, cold, n * sizeof(struct SatPoly));
+            list->polys = cold;
+            list->cap = sTileCtx[CTX_MASTER].cap = SAT_MAX_POLYS;
+        }
+        if (n >= list->cap) {
+            break;
+        }
         if (tile_emit(&sTileCtx[CTX_MASTER], &d->tex, &d->plan, &d->v[0], &d->v[1], &d->v[2], d->color,
                       list->polys, &n)) {
             continue;
@@ -2625,7 +2666,7 @@ static inline s32 screen_area2(const struct XVtx *v0, const struct XVtx *v1, con
 }
 
 // Own buffers: the triangle may come from clip_polygon()'s
-static struct XVtx sUvClip[3][MAX_CLIP_VERTS] SAT_LWRAM; // rarely used, and HWRAM is full
+static struct XVtx sUvClip[3][MAX_CLIP_VERTS]; // characters' faces go through it every frame
 
 static void draw_clamped(const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2) {
     struct XVtx *poly = sUvClip[0], *next = sUvClip[1], *past = sUvClip[2], *swap;
@@ -2656,7 +2697,7 @@ static void draw_clamped(const struct XVtx *v0, const struct XVtx *v1, const str
     }
     // The pieces over the texture lie within one texture tile, and their cut edges are
     // boundaries a whole-texture sprite would stick out of: a cut-out of the texture fits them
-    for (i = 1; i + 1 < n && sPolyCount < SAT_MAX_POLYS; i++) {
+    for (i = 1; i + 1 < n && POLY_ROOM(1); i++) {
         const struct XVtx *a = &poly[0], *b = &poly[i], *c = &poly[i + 1];
         const s32 area2 = screen_area2(a, b, c);
         const u32 r = ((u32) (a->r + b->r + c->r) * 21846) >> 16;
@@ -2851,7 +2892,7 @@ static s32 fast_batch(void) {
                 draw_tri(v[0], v[1], v[2], NULL, ALL_EDGES); // big: split for sorting
                 continue;
             }
-            if (sPolyCount >= SAT_MAX_POLYS) {
+            if (!POLY_ROOM(1)) {
                 return TRUE;
             }
             for (j = 0; j < 3; j++) {
@@ -2964,7 +3005,7 @@ static s32 ortho_quads(void) {
 
     if (!(sTextureOn && sCombineTexel && sTexInfo.tex != NULL) || sTileMirror || sTexInfo.over_shade
         || (sBatchCount & 1) || sTexInfo.w == 0 || sTexInfo.h == 0 || (sTexInfo.w & 7) != 0 || sTexInfo.w > 255
-        || sTexInfo.h > 255 || sPolyCount + (sBatchCount >> 1) > SAT_MAX_POLYS) {
+        || sTexInfo.h > 255 || !POLY_ROOM(sBatchCount >> 1)) {
         return FALSE;
     }
     for (k = 0; k < sBatchCount; k += 2) {
@@ -3144,9 +3185,9 @@ static void cmd_texrect(u32 w0, u32 w1, u32 st, u32 step, s32 flip) {
     sTris += 2;
 #if SAT_LOWTEX
     // The whole texture, unflipped (HUD glyphs): one sprite
-    if (!flip && !sTileMirror && sPolyCount < SAT_MAX_POLYS && sTexInfo.w <= 255 && sTexInfo.h <= 255
+    if (!flip && !sTileMirror && sTexInfo.w <= 255 && sTexInfo.h <= 255
         && (sTexInfo.w & 7) == 0 && iabs(v[0].s) <= 1 && iabs(v[0].t) <= 1 && iabs(v[2].s - sTexInfo.w) <= 1
-        && iabs(v[2].t - sTexInfo.h) <= 1) {
+        && iabs(v[2].t - sTexInfo.h) <= 1 && POLY_ROOM(1)) {
         struct SatPoly *p = &sPolys[sPolyCount++];
 
         for (k = 0; k < 4; k++) {
@@ -3198,12 +3239,16 @@ static void prof_switch(u32 cls) {
     sProfClass = cls;
 }
 
+#if SAT_INSTR
 #define PROF(cls)                 \
     do {                          \
         if (sProfClass != (cls)) { \
             prof_switch(cls);     \
         }                         \
     } while (0)
+#else
+#define PROF(cls) do { } while (0)
+#endif
 
 // The render tile's flags from the render mode, the combiner and the colors it reads.
 // sTint: white (or close: the text's 255) is no tint. sSolid: see flush_tris().
@@ -3299,7 +3344,7 @@ static void run_dl(const Gfx *dl) {
                     dl++;
                     continue;
                 }
-                // Called from the master list: a static mesh, compiled or to be captured
+#if SAT_INSTR
                 if (sp == 0 && ((w0 >> 16) & 0xFF) == G_DL_PUSH) {
                     s32 i;
                     const u16 now = sat_ticks();
@@ -3316,6 +3361,8 @@ static void run_dl(const Gfx *dl) {
                         gSatDlStats[i][0] = w1;
                     }
                 }
+#endif
+                // Called from the master list: a static mesh, compiled or to be captured
                 // (sOrtho is only brought up to date with the matrices when they are used)
                 if (SAT_NATIVE && sp == 0 && sMvpDirty && ((w0 >> 16) & 0xFF) == G_DL_PUSH) {
                     update_mvp();
@@ -3568,7 +3615,16 @@ static void run_dl(const Gfx *dl) {
 void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     u32 sr;
 
-    sPolys = sPolys == sPolyBuf[0] ? sPolyBuf[1] : sPolyBuf[0];
+    // HWRAM while the last frame's list fitted there with room to spare
+    sPolyParity ^= 1;
+    if (sPolyLast + POLY_STEP_MAX <= POLY_HOT) {
+        sPolys = sPolyHot[sPolyParity];
+        sPolyCap = POLY_HOT;
+    } else {
+        sPolys = sPolyBuf[sPolyParity];
+        sPolyCap = SAT_MAX_POLYS;
+    }
+    sTileCtx[CTX_SLAVE].cap = sPolyCap;
     sDeferred = sDeferred == sDeferredBuf[0] ? sDeferredBuf[1] : sDeferredBuf[0];
     sDeferredCount = sWorkTotal = sWorkDeferred = 0;
     sPolyCount = sVerts = sNearRejects = sCoordRejects = sTris = sCulled = sTiles = 0;
@@ -3583,6 +3639,7 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     if (!gSatNativeOff && nat_init()) {
         nat_frame_start();
     }
+#if SAT_INSTR
     {
         s32 i;
 
@@ -3591,6 +3648,7 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
         }
         sDlStat = -1;
     }
+#endif
 #endif
     {
         s32 k;
@@ -3642,13 +3700,16 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     sProfClass = PROF_OTHER;
     sProfLast = sat_ticks();
     run_dl(displayList);
+#if SAT_INSTR
     prof_switch(PROF_OTHER);
+#endif
     gSatGfxCount[1] += sVerts;
     gSatGfxCount[2] += sTris;
     gSatGfxCount[3] += sTiles;
 
     out->polys = sPolys;
-    out->count = sPolyCount;
+    out->count = sPolyLast = sPolyCount;
+    out->cap = sPolyCap;
     out->deferred = sDeferred;
     out->deferred_count = sDeferredCount;
     out->back_color = sBackColor;
