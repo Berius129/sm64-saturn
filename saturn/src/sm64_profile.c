@@ -237,7 +237,8 @@ f32 __wrap_find_ceil(f32 x, f32 y, f32 z, struct Surface **pceil) {
 
 void __real_load_object_collision_model(void);
 void __wrap_load_object_collision_model(void) {
-    MEASURE(P_OBJ_COLLISION, __real_load_object_collision_model());
+    void sat_load_object_collision_model(void); // sm64_surface_collision.c: the original for near objects
+    MEASURE(P_OBJ_COLLISION, sat_load_object_collision_model());
 }
 
 void __real_geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clearColor);

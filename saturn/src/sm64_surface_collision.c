@@ -993,3 +993,95 @@ s32 unused_resolve_floor_or_ceil_collisions(s32 checkCeil, f32 *px, f32 *py, f32
 
     return 0;
 }
+
+// ---- Saturn: load_object_collision_model() for objects far from Mario ----
+// An object that does not keep its distance to Mario (signs, posts: thirteen of them in
+// Bob-omb Battlefield) had load_object_collision_model() work it out every frame, in soft-float
+// (some thirty calls), only to compare it with its collision and drawing distances. Here the
+// distance comes from the positions in integers: when it is clearly beyond the collision
+// distance and clearly on one side of the drawing distance, the original's decisions are known
+// (no surfaces, the drawing flag as it would set it). Anything closer goes the original way.
+#include "object_fields.h"
+#include "engine/graph_node.h"
+
+void __real_load_object_collision_model(void);
+
+// A float's bits; for floats >= 0 they order as the values do
+static inline s32 fbits(f32 f) {
+    union { f32 f; s32 i; } u;
+
+    u.f = f;
+    return u.i;
+}
+
+// Truncated as a (s32) cast; FALSE beyond +-2^23 (or not a number)
+static inline s32 ftrunc(f32 f, s32 *out) {
+    const u32 u = (u32) fbits(f), a = u & 0x7FFFFFFF;
+    s32 v;
+
+    if (a >= 0x4B000000) {
+        return FALSE;
+    }
+    v = a < 0x3F800000 ? 0 : (s32) (((a & 0x7FFFFF) | 0x800000) >> (150 - (a >> 23)));
+    *out = (s32) u < 0 ? -v : v;
+    return TRUE;
+}
+
+// 1 if d >= t for sure, -1 if d < t for sure, 0 if too close to tell (d: the distance whose
+// square is d2; truncated positions put it within 4 units of the float one, whose own rounding
+// is far less)
+#define DIST_SLACK 8
+static inline s32 dist_side(s64 d2, s32 t) {
+    const s64 hi = (s64) (t + DIST_SLACK) * (t + DIST_SLACK), lo = (s64) (t - DIST_SLACK) * (t - DIST_SLACK);
+
+    if (d2 >= hi) {
+        return 1;
+    }
+    if (t > DIST_SLACK && d2 < lo) {
+        return -1;
+    }
+    return 0;
+}
+
+void sat_load_object_collision_model(void) {
+    struct Object *const o = gCurrentObject;
+    const struct Object *const m = gMarioObject;
+    const s32 cbits = fbits(o->oCollisionDistance);
+    s32 dbits = fbits(o->oDrawingDistance), p[6], i, ct, dt, drawSide;
+    s64 d2 = 0;
+
+    // Only objects without a distance of their own (the original computes it then: 19000.0f
+    // is the value it starts with), and distances >= 0 that are whole numbers' worth of range
+    if (fbits(o->oDistanceToMario) != 0x46947000 || m == NULL || cbits < 0 || dbits < 0) {
+        __real_load_object_collision_model();
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        if (!ftrunc(o->rawData.asF32[O_POS_INDEX + i], &p[i]) || !ftrunc(m->rawData.asF32[O_POS_INDEX + i], &p[3 + i])) {
+            __real_load_object_collision_model();
+            return;
+        }
+        d2 += (s64) (p[i] - p[3 + i]) * (p[i] - p[3 + i]);
+    }
+    // As the original: a collision distance beyond 4000 is the drawing distance too
+    if (cbits > 0x457A0000) { // 4000.0f
+        o->oDrawingDistance = o->oCollisionDistance;
+        dbits = cbits;
+    }
+    if (!ftrunc(o->oCollisionDistance, &ct) || !ftrunc(o->oDrawingDistance, &dt) || ct > 0xFFFF || dt > 0xFFFF) {
+        __real_load_object_collision_model();
+        return;
+    }
+    (void) dbits;
+    drawSide = dist_side(d2, dt);
+    if (dist_side(d2, ct) <= 0 || drawSide == 0) {
+        __real_load_object_collision_model(); // near: the original, exactly
+        return;
+    }
+    // Beyond the collision distance: no surfaces. The drawing flag as the original sets it.
+    if (drawSide < 0) {
+        o->header.gfx.node.flags |= GRAPH_RENDER_ACTIVE;
+    } else {
+        o->header.gfx.node.flags &= ~GRAPH_RENDER_ACTIVE;
+    }
+}
