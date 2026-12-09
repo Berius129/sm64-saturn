@@ -667,15 +667,23 @@ void sat_render_polys(const struct SatPolyList *list) {
     // SAT_DEPTH_BACKGROUND and SAT_DEPTH_OVERLAY (orthographic: the sky; text, menus, the HUD)
     // are the two extra buckets.
     _tex_frame_start();
+    // The native mesh polygons the master appended (nat_first, nat_count) come first: the level's
+    // meshes lead the display list. So the chaining goes through the tiles after them, then the
+    // slave's polygons, then those.
     memset(_bucket_head, 0xFF, sizeof(_bucket_head));
-    for (int i = count - 1; i >= 0; i--) {
-        const uint32_t depth = list->polys[i].depth;
-        const uint32_t bucket = depth == SAT_DEPTH_OVERLAY      ? BUCKET_OVERLAY
-                                : depth == SAT_DEPTH_BACKGROUND ? BUCKET_BACKGROUND
-                                                                : _depth_bucket(depth);
+    const int nat0 = list->nat_first < count ? list->nat_first : count;
+    const int nat1 = list->nat_first + list->nat_count < count ? list->nat_first + list->nat_count : count;
+    const int16_t from[3] = { count - 1, nat0 - 1, nat1 - 1 }, to[3] = { nat1, 0, nat0 };
+    for (int r = 0; r < 3; r++) {
+        for (int i = from[r]; i >= to[r]; i--) {
+            const uint32_t depth = list->polys[i].depth;
+            const uint32_t bucket = depth == SAT_DEPTH_OVERLAY      ? BUCKET_OVERLAY
+                                    : depth == SAT_DEPTH_BACKGROUND ? BUCKET_BACKGROUND
+                                                                    : _depth_bucket(depth);
 
-        _next[i] = _bucket_head[bucket];
-        _bucket_head[bucket] = i;
+            _next[i] = _bucket_head[bucket];
+            _bucket_head[bucket] = i;
+        }
     }
 
     _ovl_frame_start();

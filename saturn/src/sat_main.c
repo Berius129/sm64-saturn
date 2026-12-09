@@ -757,6 +757,9 @@ static void _draw(struct SatPolyList *polys) {
     const uint16_t t0 = cpu_frt_count_get();
     // The polygons are in the list the slave filled two frames ago as well
     cpu_cache_purge();
+    sm64_nat_deferred(polys);
+    // Done with the slave's chunks: it may empty the mesh arena now
+    *SAT_UNCACHED(&gSatNatMasterBusy) = 0;
     sm64_tile_deferred(polys);
     const uint16_t tt = cpu_frt_count_get();
     sat_render_polys(polys);
@@ -773,13 +776,24 @@ static void _draw(struct SatPolyList *polys) {
     _frame_ticks[SAT_TICKS_SUBMIT] += (uint16_t) (cpu_frt_count_get() - t1);
 }
 
-// Load balance: the slave hands this share (out of 256) of its tile work to the master.
+// Load balance: the slave hands this share (out of 256) of its tile work to the master, and
+// once that is all it can, a share of its native mesh work too (gSatNatShare).
 // The master waiting for the slave means the slave keeps too much, not waiting too little.
 #define BALANCE_WAIT 105 // ticks, ~0.5 ms
 static void _balance(uint32_t wait) {
-    const uint32_t share = gSatTileShare;
+    const uint32_t share = gSatTileShare, nat = gSatNatShare;
 
-    gSatTileShare = wait > BALANCE_WAIT ? (share < 216 ? share + 8 : 224) : (share > 4 ? share - 4 : 0);
+    if (wait > BALANCE_WAIT) {
+        if (share < 224) {
+            gSatTileShare = share < 216 ? share + 8 : 224;
+        } else {
+            gSatNatShare = nat < 248 ? nat + 8 : 256;
+        }
+    } else if (nat > 0) {
+        gSatNatShare = nat > 4 ? nat - 4 : 0;
+    } else {
+        gSatTileShare = share > 4 ? share - 4 : 0;
+    }
 }
 
 void sat_present(const void *display_list) {
@@ -792,6 +806,8 @@ void sat_present(const void *display_list) {
     sm64_profile_frame();
 
     struct SatPolyList polys = *SAT_UNCACHED(&_slave_polys);
+    // Until _draw() has drawn the chunks in polys, the slave must keep the mesh arena as it is
+    *SAT_UNCACHED(&gSatNatMasterBusy) = polys.nat_job_count != 0;
     _slave_dl = display_list;
     _slave_busy = 1;
     cpu_dual_slave_notify();
@@ -928,9 +944,14 @@ static void _bench_check(void) {
                 }
             }
             {
-                extern uint32_t gSatNatTri[12];
+                extern uint32_t gSatNatTri[16];
                 const uint32_t *e = SAT_UNCACHED(&gSatNatTri[0]);
                 BLOG("nativo/frame vtx %lu tri %lu recort %lu fuera %lu grandes %lu rapidos %lu\n", e[0], e[1], e[2], e[3], e[4], e[5]);
+                BLOG("nativo/frame ticks cajas %lu (lentas %lu mallas) sprites %lu recort %lu grandes %lu total %lu\n", e[6], e[7], e[8], e[9], e[10], e[11]);
+                BLOG("nativo/frame ticks vertices %lu triangulos %lu mallas %lu trozos %lu\n", e[12], e[13], e[14], e[15]);
+                extern uint32_t gSatNatMasterStats[3];
+                BLOG("nativo maestro: parte %u/256 trabajos %lu polys %lu generales %lu\n", gSatNatShare,
+                     gSatNatMasterStats[0], gSatNatMasterStats[1], gSatNatMasterStats[2]);
             }
 #if SAT_BHV_STATS
             {
@@ -1011,12 +1032,16 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action, int acti
         // hash (the thumbnail cannot tell: which framebuffer it reads depends on the timing).
         // Only what the polygon's kind uses: the rest may be anything (texture addresses move
         // from build to build; an untextured polygon's texture fields are whatever was there).
-        uint32_t h = 2166136261u;
+        // And the same without the order: the sum of each polygon's own hash
+        uint32_t h = 2166136261u, hset = 0;
 #define HASH_BYTES(p, n) do { const uint8_t *b_ = (const uint8_t *) (p); for (uint32_t k_ = 0; k_ < (n); k_++) h = (h ^ b_[k_]) * 16777619u; } while (0)
 
         for (int i = 0; i < polys.count; i++) {
             const struct SatPoly *q = &polys.polys[i];
             const uint8_t kind = (uintptr_t) q->tex > 1 ? 2 : (uint8_t) (uintptr_t) q->tex;
+            const uint32_t chain = h;
+
+            h = 2166136261u;
 
             HASH_BYTES(&kind, 1);
             HASH_BYTES(q->xy, sizeof(q->xy));
@@ -1032,9 +1057,11 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action, int acti
                     HASH_BYTES(&q->tint, 1);
                 }
             }
+            hset += h;
+            h = (chain ^ h) * 16777619u;
         }
 #undef HASH_BYTES
-        BLOG("hash polys %08lX (%i)\n", h, polys.count);
+        BLOG("hash polys %08lX (%i) conjunto %08lX\n", h, polys.count, hset);
 #endif
     }
 
@@ -1189,6 +1216,7 @@ void sat_level_bank(int level) {
     // The slave's last polygons may use the last level's textures: none drawn
     SAT_UNCACHED(&_slave_polys)->count = 0;
     SAT_UNCACHED(&_slave_polys)->deferred_count = 0;
+    SAT_UNCACHED(&_slave_polys)->nat_job_count = 0;
     // Caches keyed by address now point at another level's data
     sm64_gfx_bank_changed(_banks[b].start, _banks[b].actors_end);
     sat_render_tex_flush();
@@ -1206,6 +1234,8 @@ void sat_title_enter(void) {
     // The slave may still be drawing the last frame, native meshes and all
     _slave_wait();
     gSatNativeOff = 1;
+    // Its chunks are in the cart RAM the overlay is about to take
+    SAT_UNCACHED(&_slave_polys)->nat_job_count = 0;
     sat_sfx_forget();
     _bank_in = -1; // the overlay goes over the level banks
     if (sat_cd_load("TITLE.BIN", __title_start, (unsigned int) (__title_end - __title_start)) < 0) {

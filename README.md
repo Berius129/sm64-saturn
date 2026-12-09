@@ -48,7 +48,7 @@ Phases:
 | Part | Where |
 |---|---|
 | Game logic | the decomp, unchanged, on the master SH-2 (`saturn/build_objs.sh`) |
-| Display lists | interpreted on the slave SH-2 into VDP1 polygons and sprites (`saturn/src/sm64_gfx.c`); static geometry compiled into native meshes (`gfx_native.inc`) |
+| Display lists | interpreted on the slave SH-2 into VDP1 polygons and sprites (`saturn/src/sm64_gfx.c`); static geometry compiled into native meshes (`gfx_native.inc`), part of which the master draws when it would otherwise wait for the slave |
 | Graph and matrices | fixed point (`sm64_geo.c`, `sm64_mtx.c`); fast soft-float (`sm64_softfloat.c`) |
 | Collision | per-cell surface cache in the cart (`sm64_surface_collision.c`) |
 | Title screen | `sm64_title.c` (Goddard's heap, fixed-point maths), `sm64sat.x` (`.title` overlay) |
@@ -161,10 +161,10 @@ own work, and the slower one sets the frame. The scenes are `saturn/bench.sh`'s,
 
 | Scene (`bench.sh` arguments) | Frame | Master SH-2 | Slave SH-2 |
 |---|---|---|---|
-| Castle Grounds (`2400`) | 38.3 | 26.5 | 37.6 |
-| Castle inside (`2400 WARP=1900`) | 33.3 | 22.8 | 30.7 |
-| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.3 | 30.1 | 26.1 |
-| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 35.5 | 33.2 | 35.3 |
+| Castle Grounds (`2400`) | 35.5 | 32.2 | 33.3 |
+| Castle inside (`2400 WARP=1900`) | 33.3 | 23.0 | 30.7 |
+| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.3 | 30.2 | 26.5 |
+| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 35.5 | 34.2 | 35.2 |
 
 Measured earlier, outside the bench scenes: the intro's close-up of Peach takes about 75 ms a
 frame, and the title screen with Mario's head about 133 ms.
@@ -174,7 +174,8 @@ unattended version (no menus, no audio), runs it to that frame and prints a prof
 subsystem. The detailed timers (`INSTR=1`, the default there) cost the slave about 3 ms, so
 normal builds leave them out: `INSTR=0` measures the game as it ships, `INSTR=2` adds the time
 per object behavior. The log's `hash polys` line sums up what the bench frame draws: two
-`INSTR=0` builds that draw the same give the same hash (`build/bench.png`, a thumbnail of the
+`INSTR=0` builds that draw the same give the same hash (`conjunto`: the same polygons in any
+order, as when the master takes another share of the native meshes) (`build/bench.png`, a thumbnail of the
 screen, can show the frame before, depending on timing).
 
 ## Limitations

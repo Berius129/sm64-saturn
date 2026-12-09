@@ -2671,8 +2671,8 @@ static struct XVtx sClip[2][MAX_CLIP_VERTS];
 
 // Sutherland-Hodgman against each plane in `planes`. The polygon starts in sClip[0] and
 // moves between the two buffers; returns the one that holds the result.
-static struct XVtx *clip_polygon(s32 *count, u32 planes) {
-    struct XVtx *src = sClip[0], *dst = sClip[1], *swap;
+static struct XVtx *clip_polygon_buf(struct XVtx (*buf)[MAX_CLIP_VERTS], s32 *count, u32 planes) {
+    struct XVtx *src = buf[0], *dst = buf[1], *swap;
     s32 n = *count, i, m;
     u32 plane;
 
@@ -2711,6 +2711,11 @@ static struct XVtx *clip_polygon(s32 *count, u32 planes) {
     }
     *count = n;
     return src;
+}
+
+// The slave's (the master's native meshes have their own buffers, gfx_native.inc)
+static inline struct XVtx *clip_polygon(s32 *count, u32 planes) {
+    return clip_polygon_buf(sClip, count, planes);
 }
 
 // ---- Clamped textures ----
@@ -3747,6 +3752,7 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
 #if SAT_LOWTEX
     if (gSatNativeReset) {
         gSatNativeReset = 0;
+        nat_wait_master();
         sNatDone = 0; // carved and cleared again by nat_init()
 #if SAT_VTXCACHE
         vc_flush();
@@ -3757,6 +3763,10 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
 #endif
     if (!gSatNativeOff && nat_init()) {
         nat_frame_start();
+        nat_jobs_start();
+    } else {
+        sNatJobs = NULL;
+        sNatJobCount = 0;
     }
 #if SAT_INSTR
     {
@@ -3827,7 +3837,13 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out) {
     gSatGfxCount[3] += sTiles;
 
     out->polys = sPolys;
-    out->count = sPolyLast = sPolyCount;
+    out->count = sPolyCount;
+    // With what the master added to the last one (native meshes, sm64_nat_deferred())
+    sPolyLast = sPolyCount + *SAT_UNCACHED(&gSatNatMasterAdded);
+    out->nat_jobs = sNatJobs;
+    out->nat_calls = sNatCalls;
+    out->nat_job_count = sNatJobCount;
+    out->nat_first = out->nat_count = 0;
     out->cap = sPolyCap;
     out->deferred = sDeferred;
     out->deferred_count = sDeferredCount;

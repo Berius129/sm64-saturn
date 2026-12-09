@@ -41,6 +41,7 @@ struct NatChunk {
     u16 nv, nt;
     const s16 *v; // nv x (x, y, z): the N64's own 16 bits, half the cart reads of 32
     const struct NatTri *t;
+    u32 flags; // its triangles' NAT_* flags, together
 };
 
 // A triangle whose texture clamps both ways, as clamp_sprite() draws it: the texture's four
@@ -62,6 +63,7 @@ struct NatMesh {
     const struct NatChunk *chunks;
     u32 nsprites;
     const struct NatSprite *sprites;
+    u32 mixed; // a chunk has translucent or decal triangles: those stay on the slave
 };
 
 // All of it lives in the DRAM cart, past the data loaded from CART.BIN (as fast as LWRAM, and
@@ -90,6 +92,51 @@ extern u8 __banks_end[]; // sm64sat.x: past the level banks
 volatile int gSatNativeOff, gSatNativeReset;
 static s32 sNatDone;
 
+struct NatX {
+    s32 cx, cy, cw;
+    s16 x, y; // keep together: XY()
+    u8 out;
+};
+
+// ---- Chunks drawn on the master ----
+// The slave hands part of the native mesh work over to the master (gSatNatShare out of 256),
+// which draws it while the slave interprets the next frame (sm64_nat_deferred()): the first
+// chunks of a mesh, box tests and all (and its sprites, if all of it goes), or single chunks
+// in view of a mesh with translucent or decal triangles, which stay with the slave (they draw
+// after what is under them, and the master's polygons go first). The master has its own copy of
+// the general path for untextured triangles (clipping, splitting): it needs none of the slave's
+// state but the matrix and two modes, copied once per mesh call.
+struct NatCall {
+    s32 xf[3][4];
+    u32 cull;     // the caller's G_CULL_BACK (NAT_CULL_INHERIT)
+    u32 additive; // sShadeAdditive
+};
+#define NAT_JOB_CHUNKS 0  // p: the first chunk, n chunks, box tests to do
+#define NAT_JOB_CHUNK 1   // p: one chunk in view
+#define NAT_JOB_SPRITES 2 // p: the first sprite, n sprites
+struct NatJob {
+    const void *p;
+    u16 n;
+    u8 call, kind;
+};
+#define NAT_MAX_JOBS 512
+#define NAT_MAX_CALLS 128
+static struct NatJob *sNatJobBuf[2], *sNatJobs;
+static struct NatCall *sNatCallBuf[2], *sNatCalls;
+static s32 sNatJobCount, sNatCallCount, sNatCall; // sNatCall: this mesh call's, or -1
+static u32 sNatWorkTotal, sNatWorkDeferred;
+static struct NatX *sNatXMaster;
+u32 gSatNatShare;
+volatile u32 gSatNatMasterBusy;
+u32 gSatNatMasterStats[3]; // bench, last frame: jobs, polygons, triangles through the general path
+volatile u32 gSatNatMasterAdded; // polygons the master appended to the last list (the HWRAM list must hold them)
+
+// Before the arena is emptied: the master may still be drawing the last frame's chunks from it
+static void nat_wait_master(void) {
+    while (*SAT_UNCACHED(&gSatNatMasterBusy)) {
+    }
+}
+
 // Carves the buffers out of the free cart RAM. FALSE if they do not fit.
 static s32 nat_init(void) {
 #define done sNatDone
@@ -113,6 +160,11 @@ static s32 nat_init(void) {
     NAT_CARVE(sRemap, u16 *, NAT_CAP_VTX * 2);
     NAT_CARVE(sRemapStamp, u16 *, NAT_CAP_VTX * 2);
     NAT_CARVE(sTmpChunks, struct NatChunk *, NAT_MAX_CELLS * 2 * sizeof(struct NatChunk));
+    NAT_CARVE(sNatJobBuf[0], struct NatJob *, NAT_MAX_JOBS * sizeof(struct NatJob));
+    NAT_CARVE(sNatJobBuf[1], struct NatJob *, NAT_MAX_JOBS * sizeof(struct NatJob));
+    NAT_CARVE(sNatCallBuf[0], struct NatCall *, NAT_MAX_CALLS * sizeof(struct NatCall));
+    NAT_CARVE(sNatCallBuf[1], struct NatCall *, NAT_MAX_CALLS * sizeof(struct NatCall));
+    NAT_CARVE(sNatXMaster, struct NatX *, (NAT_CHUNK_VTX + 1) * sizeof(struct NatX));
 #undef NAT_CARVE
     if (p > SAT_SFX_CART_BASE) {
         done = -1;
@@ -425,6 +477,7 @@ static s32 nat_build(struct NatMesh *m) {
                 }
             }
             nt = last - first;
+            u32 cflags = 0;
             verts = (s16 *) nat_alloc(nv * 6);
             tris = (struct NatTri *) nat_alloc(nt * sizeof(struct NatTri));
             if (verts == NULL || tris == NULL) {
@@ -454,6 +507,7 @@ static s32 nat_build(struct NatMesh *m) {
                 o->c = remap[t->v[2]];
                 o->flags = t->flags;
                 o->base = t->base;
+                cflags |= t->flags;
             }
             ch = &tmpChunks[nchunks++];
             for (j = 0; j < 3; j++) {
@@ -464,6 +518,7 @@ static s32 nat_build(struct NatMesh *m) {
             ch->nt = nt;
             ch->v = verts;
             ch->t = tris;
+            ch->flags = cflags;
             first = last;
         }
     }
@@ -479,6 +534,10 @@ static s32 nat_build(struct NatMesh *m) {
         }
         m->chunks = chunks;
         m->nchunks = nchunks;
+        m->mixed = FALSE;
+        for (k = 0; k < nchunks; k++) {
+            m->mixed |= (chunks[k].flags & (NAT_XLU | NAT_DECAL)) != 0;
+        }
     }
     return TRUE;
 }
@@ -509,7 +568,7 @@ void sm64_nat_dump(u32 lo, u32 hi, void (*out)(u32 dl, u32 key, s32 state, u32 n
 #else
 #define NAT_TRI_COUNT(x) ((void) 0)
 #endif
-u32 gSatNatTri[12]; // bench, per frame: vertices, triangles, clipped (general), culled, big (general), fast; ticks: boxes, vertices, triangles, all
+u32 gSatNatTri[16]; // bench, per frame: vertices, triangles, clipped (general), culled, big (general), fast; ticks: boxes, vertices, triangles, all
 static void nat_frame_start(void) {
     bzero(gSatNatTri, sizeof(gSatNatTri));
     s32 k;
@@ -519,6 +578,7 @@ static void nat_frame_start(void) {
         return;
     }
     gSatNatResets++;
+    nat_wait_master();
     for (k = 0; k < NAT_MESHES; k++) {
         sNatMeshes[k].state = 0;
     }
@@ -594,11 +654,6 @@ static void cap_finish(void) {
 
 // ---- Drawing a compiled mesh ----
 
-struct NatX {
-    s32 cx, cy, cw;
-    s16 x, y; // keep together: XY()
-    u8 out;
-};
 static struct NatX sNatX[NAT_CHUNK_VTX + 1];
 
 // 1..5: the side of the screen a box lies beyond (see bound_side())
@@ -630,8 +685,8 @@ struct BoxRows {
     u32 a[5][3];
 };
 
-static s32 box_rows(struct BoxRows *b) {
-    const s32(*x)[4] = (const s32(*)[4]) sXf;
+static s32 box_rows(const s32 xf[3][4], struct BoxRows *b) {
+    const s32(*x)[4] = xf;
     s32 j;
 
     for (j = 0; j < 3; j++) {
@@ -656,9 +711,9 @@ static inline s32 row_reach(const u32 *a, const u16 *h) {
     return (s32) (a[0] * h[0] + a[1] * h[1] + a[2] * h[2] + h[0] + h[1] + h[2]);
 }
 
-static s32 box_side_fast(const s16 *c, const u16 *h, const struct BoxRows *b) {
+static s32 box_side_fast(const s32 xf[3][4], const s16 *c, const u16 *h, const struct BoxRows *b) {
     s32 pos[3], cx, cy, cw, tmp;
-    const s32 *m = sXf[0];
+    const s32 *m = xf[0];
     const s32 *pv = pos;
 
     pos[0] = c[0];
@@ -666,7 +721,7 @@ static s32 box_side_fast(const s16 *c, const u16 *h, const struct BoxRows *b) {
     pos[2] = c[2];
     __asm__(XFORM_COLUMN("%[cx]") XFORM_COLUMN("%[cy]") XFORM_COLUMN("%[cw]")
             : [cx] "=&r"(cx), [cy] "=&r"(cy), [cw] "=&r"(cw), [tmp] "=&r"(tmp), [m] "+r"(m), [v] "+r"(pv)
-            : "m"(pos), "m"(sXf)
+            : "m"(pos), "m"(*xf)
             : "mach", "macl", "t");
     if (cw + row_reach(b->a[0], h) < NEAR_CW) return 5;
     if (cx - cw > row_reach(b->a[1], h)) return 1;
@@ -674,6 +729,35 @@ static s32 box_side_fast(const s16 *c, const u16 *h, const struct BoxRows *b) {
     if (cy - cw > row_reach(b->a[3], h)) return 3;
     if (-cy - cw > row_reach(b->a[4], h)) return 4;
     return 0;
+}
+
+// Hands work over to the master (NAT_JOB_*), with this mesh call's matrix. FALSE if no room.
+static s32 nat_job(const void *p, u32 n, u32 kind, u32 cull) {
+    struct NatJob *j;
+    s32 i;
+
+    if (sNatJobCount >= NAT_MAX_JOBS || n > 0xFFFF) {
+        return FALSE;
+    }
+    if (sNatCall < 0) {
+        struct NatCall *c;
+
+        if (sNatCallCount >= NAT_MAX_CALLS) {
+            return FALSE;
+        }
+        c = &sNatCalls[sNatCall = sNatCallCount++];
+        for (i = 0; i < 12; i++) {
+            c->xf[i >> 2][i & 3] = sXf[i >> 2][i & 3];
+        }
+        c->cull = cull;
+        c->additive = sShadeAdditive;
+    }
+    j = &sNatJobs[sNatJobCount++];
+    j->p = p;
+    j->n = n;
+    j->call = sNatCall;
+    j->kind = kind;
+    return TRUE;
 }
 
 // A triangle the fast loop cannot take (clipped, or big): through the general path, untextured,
@@ -722,26 +806,60 @@ static void nat_draw(const struct NatMesh *m) {
     const u8 depthMode = sTexInfo.depth_mode;
     const u32 callerCull = geometryMode & G_CULL_BACK;
     u32 ci;
+#if SAT_INSTR
+    const u16 natT0 = sat_ticks();
+#endif
 
     if (sMvpDirty) {
         update_mvp();
     }
     struct BoxRows rows;
-    const s32 fastBoxes = box_rows(&rows);
+    const s32 fastBoxes = box_rows((const s32(*)[4]) sXf, &rows);
+    const s32 defer = fastBoxes && sNatJobs != NULL;
+    u32 first = 0; // chunks [0, first) went to the master
 
+    sNatCall = -1;
+    if (defer && !m->mixed) {
+        // As many of the first chunks as the share has room for: work counted in chunks
+        u32 want, k;
+
+        sNatWorkTotal += m->nchunks;
+        want = (gSatNatShare * sNatWorkTotal) >> 8;
+        k = want > sNatWorkDeferred ? want - sNatWorkDeferred : 0;
+        k = k < m->nchunks ? k : m->nchunks;
+        if (k != 0 && nat_job(m->chunks, k, NAT_JOB_CHUNKS, callerCull)) {
+            sNatWorkDeferred += k;
+            first = k;
+            if (first == m->nchunks && m->nsprites != 0 && nat_job(m->sprites, m->nsprites, NAT_JOB_SPRITES, callerCull)) {
+                sPerspDrawn = TRUE;
+                return;
+            }
+        }
+    }
     sTextureOn = FALSE;
     sShadeSrc = 0;
-    for (ci = 0; ci < m->nchunks; ci++) {
+    for (ci = first; ci < m->nchunks; ci++) {
         const struct NatChunk *ch = &m->chunks[ci];
         const s16 *pv = ch->v;
         s32 i;
+        NAT_TRI_COUNT(const u16 b0 = sat_ticks());
+        const s32 side = fastBoxes ? box_side_fast((const s32(*)[4]) sXf, ch->c, ch->h, &rows) : box_side(ch->c, ch->h);
+        NAT_TRI_COUNT(gSatNatTri[6] += (u16) (sat_ticks() - b0));
 
-        if (fastBoxes ? box_side_fast(ch->c, ch->h, &rows) != 0 : box_side(ch->c, ch->h) != 0) {
+        if (side != 0) {
             gSatNatStats[1]++;
             continue;
         }
         gSatNatStats[0]++;
+        if (defer && m->mixed && !(ch->flags & (NAT_XLU | NAT_DECAL))) {
+            sNatWorkTotal++;
+            if ((sNatWorkDeferred + 1) * 256 <= gSatNatShare * sNatWorkTotal && nat_job(ch, 1, NAT_JOB_CHUNK, callerCull)) {
+                sNatWorkDeferred++;
+                continue;
+            }
+        }
         sVerts += ch->nv;
+        NAT_TRI_COUNT(const u16 v0t = sat_ticks());
         NAT_TRI_COUNT(gSatNatTri[0] += ch->nv);
         NAT_TRI_COUNT(gSatNatTri[1] += ch->nt);
         for (i = 0; i < ch->nv; i++, pv += 3) {
@@ -782,6 +900,8 @@ static void nat_draw(const struct NatMesh *m) {
                 d->y = SCREEN_Y(cy, inv);
             }
         }
+        NAT_TRI_COUNT(const u16 t0t = sat_ticks());
+        NAT_TRI_COUNT(gSatNatTri[12] += (u16) (t0t - v0t));
         {
             const struct NatTri *t = ch->t;
             const s32 w = SCREEN_HALF_W, h = SCREEN_HALF_W * 3 / 4;
@@ -799,7 +919,9 @@ static void nat_draw(const struct NatMesh *m) {
                 if (x[0]->out | x[1]->out | x[2]->out) {
                     if (!(x[0]->out & x[1]->out & x[2]->out)) {
                         NAT_TRI_COUNT(gSatNatTri[2]++);
+                        NAT_TRI_COUNT(const u16 g0 = sat_ticks());
                         nat_general(t, x);
+                        NAT_TRI_COUNT(gSatNatTri[9] += (u16) (sat_ticks() - g0));
                     }
                     continue;
                 }
@@ -814,7 +936,9 @@ static void nat_draw(const struct NatMesh *m) {
                 }
                 if (iabs(cross) > SPLIT_SIMPLE_AREA2) {
                     NAT_TRI_COUNT(gSatNatTri[4]++);
+                    NAT_TRI_COUNT(const u16 g0 = sat_ticks());
                     nat_general(t, x);
+                    NAT_TRI_COUNT(gSatNatTri[10] += (u16) (sat_ticks() - g0));
                     continue;
                 }
                 if (!POLY_ROOM(1)) {
@@ -842,7 +966,12 @@ static void nat_draw(const struct NatMesh *m) {
                 p->tfmt = SAT_TEX_NONE | ((t->flags & NAT_XLU) ? SAT_TEX_XLU : 0);
             }
         }
+        NAT_TRI_COUNT(gSatNatTri[13] += (u16) (sat_ticks() - t0t));
     }
+    NAT_TRI_COUNT(const u16 s0 = sat_ticks());
+    NAT_TRI_COUNT(gSatNatTri[14]++);
+    NAT_TRI_COUNT(gSatNatTri[15] += m->nchunks);
+    NAT_TRI_COUNT(gSatNatTri[7] += !fastBoxes);
     for (ci = 0; ci < m->nsprites && POLY_ROOM(1); ci++) {
         const struct NatSprite *sp = &m->sprites[ci];
         struct SatPoly *p = &sPolys[sPolyCount];
@@ -886,10 +1015,376 @@ static void nat_draw(const struct NatMesh *m) {
         p->tint = sp->tint;
         sPolyCount++;
     }
+    NAT_TRI_COUNT(gSatNatTri[8] += (u16) (sat_ticks() - s0));
     sPerspDrawn = TRUE;
+#if SAT_INSTR
+    gSatNatTri[11] += (u16) (sat_ticks() - natT0);
+#endif
     sTextureOn = textureOn;
     sXlu = xlu;
     sGeometryMode = geometryMode;
     sShadeSrc = shadeSrc;
     sTexInfo.depth_mode = depthMode;
+}
+
+// Once per frame, on the slave: the other job list (the master may still read the last one)
+static void nat_jobs_start(void) {
+    const s32 k = sNatJobs == sNatJobBuf[0];
+
+    sNatJobs = sNatJobBuf[k];
+    sNatCalls = sNatCallBuf[k];
+    sNatJobCount = sNatCallCount = 0;
+    sNatWorkTotal = sNatWorkDeferred = 0;
+}
+
+// ---- The master's side ----
+// What nat_draw() and the general path (nat_general(), cmd_tri(), draw_tri(), draw_untextured(),
+// simple_poly()) do for these untextured, opaque, non-decal triangles, with the slave's state
+// as arguments: the same polygons.
+
+struct NatOut {
+    struct SatPolyList *list;
+    s32 n;
+};
+
+// Room for need more polygons; as poly_spill(): the list in HWRAM ran out
+static s32 nat_room(struct NatOut *o, s32 need) {
+    struct SatPolyList *const list = o->list;
+
+    if (o->n + need <= list->cap) {
+        return TRUE;
+    }
+    if (list->cap < SAT_MAX_POLYS) {
+        struct SatPoly *const cold = sPolyBuf[list->polys == sPolyHot[1]];
+
+        bcopy(list->polys, cold, o->n * sizeof(struct SatPoly));
+        list->polys = cold;
+        list->cap = SAT_MAX_POLYS;
+    }
+    return o->n + need <= list->cap;
+}
+
+// simple_poly() without a texture, opaque
+static void nat_m_simple(struct NatOut *o, const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
+                         u32 mode, u32 additive) {
+    struct SatPoly *p = &o->list->polys[o->n++];
+    const struct XVtx *v[3];
+    u32 rgb[3], k, base;
+    s32 avg[3] = { 0, 0, 0 };
+
+    v[0] = v0;
+    v[1] = v1;
+    v[2] = v2;
+    for (k = 0; k < 3; k++) {
+        rgb[k] = additive ? 0xFFFFFF
+                          : (MODULATE(0xFF, v[k]->r) << 16) | (MODULATE(0xFF, v[k]->g) << 8) | MODULATE(0xFF, v[k]->b);
+        avg[0] += rgb[k] >> 16;
+        avg[1] += (rgb[k] >> 8) & 0xFF;
+        avg[2] += rgb[k] & 0xFF;
+    }
+    for (k = 0; k < 3; k++) {
+        avg[k] = (((u32) avg[k] * 21846) >> 16) >> 3;
+    }
+    base = 0x8000 | (avg[2] << 10) | (avg[1] << 5) | avg[0];
+    for (k = 0; k < 3; k++) {
+        s32 r = (s32) (rgb[k] >> 19) - avg[0] + 16, g = (s32) ((rgb[k] >> 11) & 31) - avg[1] + 16,
+            b = (s32) ((rgb[k] >> 3) & 31) - avg[2] + 16;
+        r = r < 0 ? 0 : (r > 31 ? 31 : r);
+        g = g < 0 ? 0 : (g > 31 ? 31 : g);
+        b = b < 0 ? 0 : (b > 31 ? 31 : b);
+        p->shade[k] = additive ? shade_entry(v[k]->r, v[k]->g, v[k]->b) : 0x8000 | (b << 10) | (g << 5) | r;
+    }
+    p->shade[3] = p->shade[2];
+    p->xy[0] = XY(v0);
+    p->xy[1] = XY(v1);
+    p->xy[2] = p->xy[3] = XY(v2);
+    if (mode == DEPTH_NEAREST) {
+        DEPTH_COLOR(p) = ((u32) (MIN(v0->cw, MIN(v1->cw, v2->cw)) >> 8) << 16) | base;
+    } else if (mode == DEPTH_FARTHEST) {
+        DEPTH_COLOR(p) = ((u32) (MAX(v0->cw, MAX(v1->cw, v2->cw)) >> 8) << 16) | base;
+    } else {
+        DEPTH_COLOR(p) = (mulhi(v0->cw + v1->cw + v2->cw, 5592405) << 16) | base;
+    }
+    p->tex = NULL;
+    p->tfmt = SAT_TEX_NONE;
+}
+
+// draw_untextured()
+static void nat_m_untextured(struct NatOut *o, const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2,
+                             s32 screen2, s32 depth, u32 mode, u32 additive) {
+    if (!nat_room(o, 1)) {
+        return;
+    }
+    if (screen2 > SPLIT_SIMPLE_AREA2 && depth < MAX_SIMPLE_SPLIT_DEPTH) {
+        struct XVtx m01, m12, m20;
+
+        midpoint(v0, v1, &m01);
+        midpoint(v1, v2, &m12);
+        midpoint(v2, v0, &m20);
+        screen2 >>= 2;
+        depth++;
+        nat_m_untextured(o, v0, &m01, &m20, screen2, depth, mode, additive);
+        nat_m_untextured(o, &m01, v1, &m12, screen2, depth, mode, additive);
+        nat_m_untextured(o, &m20, &m12, v2, screen2, depth, mode, additive);
+        nat_m_untextured(o, &m01, &m12, &m20, screen2, depth, mode, additive);
+        return;
+    }
+    nat_m_simple(o, v0, v1, v2, mode, additive);
+}
+
+// draw_tri()
+static void nat_m_tri(struct NatOut *o, const struct XVtx *v0, const struct XVtx *v1, const struct XVtx *v2, u32 cull,
+                      u32 mode, u32 additive) {
+    const s32 cross = (s16) (v1->x - v0->x) * (s16) (v2->y - v0->y) - (s16) (v1->y - v0->y) * (s16) (v2->x - v0->x);
+
+    if ((cross >= 0 && cull) || off_screen(v0, v1, v2)) {
+        return;
+    }
+    nat_m_untextured(o, v0, v1, v2, iabs(cross), 0, mode, additive);
+}
+
+// nat_general() and cmd_tri()
+static struct XVtx sClipMaster[2][MAX_CLIP_VERTS];
+static void nat_m_general(struct NatOut *o, const struct NatTri *t, const struct NatX *const *x,
+                          const struct NatCall *call) {
+    struct XVtx v[3];
+    const u32 base = t->base;
+    const u32 mode = (t->flags & NAT_NEAREST) ? DEPTH_NEAREST : ((t->flags & NAT_FARTHEST) ? DEPTH_FARTHEST : DEPTH_MEAN);
+    const u32 cull = (t->flags & NAT_CULL_INHERIT) ? call->cull : (t->flags & NAT_CULL);
+    u32 any;
+    s32 j, n = 3;
+    struct XVtx *poly;
+
+    gSatNatMasterStats[2]++;
+    for (j = 0; j < 3; j++) {
+        const u32 sh = t->shade[j];
+        s32 r = (s32) (base & 31) + (s32) (sh & 31) - 16, g = (s32) ((base >> 5) & 31) + (s32) ((sh >> 5) & 31) - 16,
+            b = (s32) ((base >> 10) & 31) + (s32) ((sh >> 10) & 31) - 16;
+
+        v[j].cx = x[j]->cx;
+        v[j].cy = x[j]->cy;
+        v[j].cw = x[j]->cw;
+        v[j].x = x[j]->x;
+        v[j].y = x[j]->y;
+        v[j].out = x[j]->out;
+        v[j].s = v[j].t = 0;
+        v[j].r = (r < 0 ? 0 : (r > 31 ? 31 : r)) << 3;
+        v[j].g = (g < 0 ? 0 : (g > 31 ? 31 : g)) << 3;
+        v[j].b = (b < 0 ? 0 : (b > 31 ? 31 : b)) << 3;
+    }
+    any = v[0].out | v[1].out | v[2].out;
+    if (any == 0) {
+        nat_m_tri(o, &v[0], &v[1], &v[2], cull, mode, call->additive);
+        return;
+    }
+    if (v[0].out & v[1].out & v[2].out) {
+        return;
+    }
+    sClipMaster[0][0] = v[0];
+    sClipMaster[0][1] = v[1];
+    sClipMaster[0][2] = v[2];
+    poly = clip_polygon_buf(sClipMaster, &n, any);
+    if (n < 3) {
+        return;
+    }
+    for (j = 0; j < n; j++) {
+        struct XVtx *c = &poly[j];
+        s32 sx, sy;
+
+        project(c->cx, c->cy, c->cw < NEAR_CW / 2 ? NEAR_CW / 2 : c->cw, &sx, &sy);
+        c->x = sx;
+        c->y = sy;
+    }
+    for (j = 1; j + 1 < n; j++) {
+        nat_m_tri(o, &poly[0], &poly[j], &poly[j + 1], cull, mode, call->additive);
+    }
+}
+
+// The most polygons one triangle makes: a clipped polygon's fan, each piece split in 4
+#define NAT_TRI_MAX_POLYS ((MAX_CLIP_VERTS - 2) * 4)
+
+// One chunk in view: nat_draw()'s loops
+static void nat_m_chunk(struct NatOut *o, const struct NatChunk *ch, const struct NatCall *call) {
+    struct NatX *const nx = sNatXMaster;
+    const s16 *pv = ch->v;
+    const struct NatTri *t = ch->t;
+    const s32 w = SCREEN_HALF_W, h = SCREEN_HALF_W * 3 / 4;
+    s32 i;
+
+    for (i = 0; i < ch->nv; i++, pv += 3) {
+        struct NatX *d = &nx[i];
+        const s32 *mx = call->xf[0];
+        s32 pos[3];
+        const s32 *pp = pos;
+        s32 cx, cy, cw, tmp, lim;
+        u32 out = 0;
+
+        pos[0] = pv[0];
+        pos[1] = pv[1];
+        pos[2] = pv[2];
+        __asm__(XFORM_COLUMN("%[cx]") XFORM_COLUMN("%[cy]") XFORM_COLUMN("%[cw]")
+                : [cx] "=&r"(cx), [cy] "=&r"(cy), [cw] "=&r"(cw), [tmp] "=&r"(tmp), [m] "+r"(mx), [v] "+r"(pp)
+                : "m"(pos), "m"(call->xf)
+                : "mach", "macl", "t");
+        if (cw >= NEAR_CW) {
+            DIVU_DVSR = cw;
+            DIVU_DVDNTH = SCREEN_HALF_W;
+            DIVU_DVDNTL = 0;
+        }
+        d->cx = cx;
+        d->cy = cy;
+        d->cw = cw;
+        lim = GUARD * cw;
+        if (cw < NEAR_CW) out |= OUT_NEAR;
+        if (cx > lim) out |= OUT_RIGHT;
+        if (cx < -lim) out |= OUT_LEFT;
+        if (cy > lim) out |= OUT_TOP;
+        if (cy < -lim) out |= OUT_BOTTOM;
+        d->out = out;
+        if (out == 0) {
+            const s32 inv = DIVU_DVDNTL;
+
+            d->x = SCREEN_X(cx, inv);
+            d->y = SCREEN_Y(cy, inv);
+        }
+    }
+    for (i = 0; i < ch->nt; i++, t++) {
+        const struct NatX *x[3];
+        s32 cross;
+        u32 d;
+        struct SatPoly *p;
+
+        x[0] = &nx[t->a];
+        x[1] = &nx[t->b];
+        x[2] = &nx[t->c];
+        if (x[0]->out | x[1]->out | x[2]->out) {
+            if (!(x[0]->out & x[1]->out & x[2]->out) && nat_room(o, NAT_TRI_MAX_POLYS)) {
+                nat_m_general(o, t, x, call);
+            }
+            continue;
+        }
+        cross = (s16) (x[1]->x - x[0]->x) * (s16) (x[2]->y - x[0]->y) - (s16) (x[1]->y - x[0]->y) * (s16) (x[2]->x - x[0]->x);
+        if ((cross >= 0 && ((t->flags & NAT_CULL_INHERIT) ? call->cull : (t->flags & NAT_CULL)))
+            || (x[0]->x < -w && x[1]->x < -w && x[2]->x < -w) || (x[0]->x > w && x[1]->x > w && x[2]->x > w)
+            || (x[0]->y < -h && x[1]->y < -h && x[2]->y < -h) || (x[0]->y > h && x[1]->y > h && x[2]->y > h)) {
+            continue;
+        }
+        if (iabs(cross) > SPLIT_SIMPLE_AREA2) {
+            if (nat_room(o, NAT_TRI_MAX_POLYS)) {
+                nat_m_general(o, t, x, call);
+            }
+            continue;
+        }
+        if (!nat_room(o, 1)) {
+            return;
+        }
+        p = &o->list->polys[o->n++];
+        SHADE_PAIR(p, 0) = ((u32) t->shade[0] << 16) | t->shade[1];
+        SHADE_PAIR(p, 2) = ((u32) t->shade[2] << 16) | t->shade[2];
+        p->xy[0] = XY(x[0]);
+        p->xy[1] = XY(x[1]);
+        p->xy[2] = p->xy[3] = XY(x[2]);
+        if (t->flags & NAT_NEAREST) {
+            d = MIN(x[0]->cw, MIN(x[1]->cw, x[2]->cw)) >> 8;
+        } else if (t->flags & NAT_FARTHEST) {
+            d = MAX(x[0]->cw, MAX(x[1]->cw, x[2]->cw)) >> 8;
+        } else {
+            d = mulhi(x[0]->cw + x[1]->cw + x[2]->cw, 5592405);
+        }
+        DEPTH_COLOR(p) = (d << 16) | t->base;
+        p->tex = NULL;
+        p->tfmt = SAT_TEX_NONE;
+    }
+}
+
+// A mesh's sprites: nat_draw()'s last loop
+static void nat_m_sprites(struct NatOut *o, const struct NatSprite *sp, u32 n, const struct NatCall *call) {
+    u32 ci;
+
+    for (ci = 0; ci < n && nat_room(o, 1); ci++, sp++) {
+        struct SatPoly *p = &o->list->polys[o->n];
+        u32 nearest = 0xFFFFFFFF;
+        s32 k, ok = TRUE;
+
+        for (k = 0; k < 4; k++) {
+            const s32 *mx = call->xf[0];
+            const s32 *pp = sp->corner[k];
+            s32 cx, cy, cw, tmp, x, y;
+
+            __asm__(XFORM_COLUMN("%[cx]") XFORM_COLUMN("%[cy]") XFORM_COLUMN("%[cw]")
+                    : [cx] "=&r"(cx), [cy] "=&r"(cy), [cw] "=&r"(cw), [tmp] "=&r"(tmp), [m] "+r"(mx), [v] "+r"(pp)
+                    : "m"(sp->corner[k]), "m"(call->xf)
+                    : "mach", "macl", "t");
+            if (cw < NEAR_CW || cx > GUARD * cw || cx < -GUARD * cw || cy > GUARD * cw || cy < -GUARD * cw) {
+                ok = FALSE;
+                break;
+            }
+            project(cx, cy, cw, &x, &y);
+            p->xy[k] = (x << 16) | (y & 0xFFFF);
+            if ((u32) cw < nearest) {
+                nearest = cw;
+            }
+        }
+        if (!ok) {
+            continue;
+        }
+        nearest >>= 8;
+        if ((sp->flags & NAT_DECAL) && nearest > DECAL_BIAS) {
+            nearest -= DECAL_BIAS;
+        }
+        SHADE_PAIR(p, 0) = ((u32) sp->shade << 16) | sp->shade;
+        SHADE_PAIR(p, 2) = ((u32) sp->shade << 16) | sp->shade;
+        DEPTH_COLOR(p) = (nearest << 16) | 0x8000;
+        p->tex = sp->tex;
+        TEX_SIZE(p) = ((u32) sp->w << 16) | sp->h;
+        p->tfmt = sp->fmt;
+        p->crop[0] = sp->w >> 3;
+        p->crop[1] = sp->h;
+        p->tint = sp->tint;
+        o->n++;
+    }
+}
+
+// Master side: the work the slave handed over with the list it filled, appended to it
+s32 sm64_nat_deferred(struct SatPolyList *list) {
+    const struct NatJob *j = (const struct NatJob *) list->nat_jobs;
+    const struct NatCall *calls = (const struct NatCall *) list->nat_calls;
+    struct NatOut o;
+    struct BoxRows rows;
+    s32 k, rowsCall = -1;
+
+    o.list = list;
+    o.n = list->count;
+    list->nat_first = o.n;
+    list->nat_count = 0;
+    gSatNatMasterStats[0] = list->nat_job_count;
+    gSatNatMasterStats[2] = 0;
+    for (k = 0; k < list->nat_job_count; k++, j++) {
+        const struct NatCall *call = &calls[j->call];
+
+        if (j->kind == NAT_JOB_CHUNKS) {
+            const struct NatChunk *ch = (const struct NatChunk *) j->p;
+            u32 i;
+
+            // The slave checked that box_rows() works for this matrix
+            if (rowsCall != j->call) {
+                box_rows(call->xf, &rows);
+                rowsCall = j->call;
+            }
+            for (i = 0; i < j->n; i++, ch++) {
+                if (box_side_fast(call->xf, ch->c, ch->h, &rows) == 0) {
+                    nat_m_chunk(&o, ch, call);
+                }
+            }
+        } else if (j->kind == NAT_JOB_CHUNK) {
+            nat_m_chunk(&o, (const struct NatChunk *) j->p, call);
+        } else {
+            nat_m_sprites(&o, (const struct NatSprite *) j->p, j->n, call);
+        }
+    }
+    list->nat_count = o.n - list->count;
+    list->count = o.n;
+    gSatNatMasterStats[1] = list->nat_count;
+    *SAT_UNCACHED(&gSatNatMasterAdded) = list->nat_count;
+    return list->nat_count;
 }

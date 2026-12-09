@@ -100,6 +100,12 @@ struct SatPolyList {
     // Tiled triangles the slave left to the master (sm64_tile_deferred())
     const void *deferred;
     int deferred_count;
+    // Native mesh chunks the slave left to the master (sm64_nat_deferred()), and the matrices
+    // they are drawn with; then where the master put their polygons in polys (drawn before the
+    // slave's, as the level's meshes come first in the display list)
+    const void *nat_jobs, *nat_calls;
+    int nat_job_count;
+    int nat_first, nat_count;
     // Clear color (RGB1555 with the MSB set), from a full-screen G_FILLRECT
     // (GEO_BACKGROUND_COLOR without a skybox); 0 when the frame has none
     unsigned int back_color;
@@ -172,6 +178,13 @@ void sm64_export_polys(const void *displayList, struct SatPolyList *out);
 // how many tiles. gSatTileShare (out of 256) is how much tile work the slave hands over.
 int sm64_tile_deferred(struct SatPolyList *list);
 extern unsigned int gSatTileShare;
+// Master side, before sm64_tile_deferred(): draws the native mesh chunks the slave handed over,
+// appending to the list; returns how many polygons. gSatNatShare (out of 256) is how much of
+// the native mesh work the slave hands over. gSatNatMasterBusy is set while the master may read
+// the slave's last chunks: the slave waits for it to clear before it empties the mesh arena.
+int sm64_nat_deferred(struct SatPolyList *list);
+extern unsigned int gSatNatShare;
+extern volatile unsigned int gSatNatMasterBusy;
 // Once per frame, while the slave SH-2 is idle: the profile report
 void sm64_profile_frame(void);
 
