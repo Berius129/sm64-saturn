@@ -1,8 +1,9 @@
 // Saturn copy of src/engine/surface_collision.c (build_objs.sh builds this one instead).
 // Change: find_wall_collisions_from_list() rejects walls by integer bounds first (the height
 // range, and the extent along the axis its inside test projects onto) before any soft-float
-// work: the castle's walls took an eighth of the master SH-2. The float tests that follow
-// decide as before, so the result is the same.
+// work: the castle's walls took an eighth of the master SH-2. wall_one() then decides its edge
+// tests in integers wherever the sign is certain (edge_sign()), and the height test from the
+// truncated height. The float tests decide the rest as before, so the result is the same.
 #include <PR/ultratypes.h>
 
 #include "sm64.h"
@@ -21,6 +22,24 @@
  * Iterate through the list of walls until all walls are checked and
  * have given their wall push.
  */
+// Saturn: the sign the float edge test below gets for e = (ya - y) (wb - wa) - (wa - p) (yb - ya),
+// from the truncated position (yi, pi): 1 if it is surely above 0, -1 surely below, 0 if it
+// cannot tell. The position is less than a unit off along each, which moves e by less than
+// |wb - wa| + |yb - ya|; with every term at most 2^14, the float rounding is under 96 more
+// (16 for each operand's rounding times the other, 16 for each product, 32 for the difference).
+static inline s32 edge_sign(s32 ya, s32 yb, s32 wa, s32 wb, s32 yi, s32 pi) {
+    const s32 a = ya - yi, dw = wb - wa, b = wa - pi, dy = yb - ya;
+    s32 e, m;
+
+    if ((u32) (a + 0x4000) >= 0x8000u || (u32) (dw + 0x4000) >= 0x8000u || (u32) (b + 0x4000) >= 0x8000u
+        || (u32) (dy + 0x4000) >= 0x8000u) {
+        return 0;
+    }
+    e = a * dw - b * dy;
+    m = (dw < 0 ? -dw : dw) + (dy < 0 ? -dy : dy) + 128;
+    return e > m ? 1 : (e < -m ? -1 : 0);
+}
+
 // Saturn: one wall of find_wall_collisions_from_list() (its loop body as it was): 1 if it
 // collides (and pushes the position out), 0 if not
 // (depth: the slack of the test along the other axis, -1 for none)
@@ -30,6 +49,7 @@ static s32 wall_one(struct Surface *surf, struct WallCollisionData *data, f32 x,
     register f32 px, pz;
     register f32 w1, w2, w3;
     register f32 y1, y2, y3;
+    s32 sureEdges; // edge_sign() told all three edges pass
 
 
         // Saturn: out of the height range, or past the wall's extent along the axis of its
@@ -60,8 +80,37 @@ static s32 wall_one(struct Surface *surf, struct WallCollisionData *data, f32 x,
         }
 
         // Exclude a large number of walls immediately to optimize.
-        if (y < surf->lowerY || y > surf->upperY) {
-            return 0;
+        // Saturn: surely inside when the truncated height is a unit inside (y is within a unit of it)
+        if (yi <= surf->lowerY || yi >= surf->upperY) {
+            if (y < surf->lowerY || y > surf->upperY) {
+                return 0;
+            }
+        }
+
+        // Saturn: the edge tests below in integers where they are sure of the sign, first: they
+        // reject most walls that get this far without any float work. A float test only for an
+        // edge they cannot tell; the outcome is the same, as the tests have no side effects.
+        {
+            union { f32 f; s32 i; } nrm;
+            s32 s1, s2, s3, reject;
+
+            if (surf->flags & SURFACE_FLAG_X_PROJECTION) {
+                nrm.f = surf->normal.x;
+                s1 = edge_sign(surf->vertex1[1], surf->vertex2[1], -surf->vertex1[2], -surf->vertex2[2], yi, -zi);
+                s2 = edge_sign(surf->vertex2[1], surf->vertex3[1], -surf->vertex2[2], -surf->vertex3[2], yi, -zi);
+                s3 = edge_sign(surf->vertex3[1], surf->vertex1[1], -surf->vertex3[2], -surf->vertex1[2], yi, -zi);
+            } else {
+                nrm.f = surf->normal.z;
+                s1 = edge_sign(surf->vertex1[1], surf->vertex2[1], surf->vertex1[0], surf->vertex2[0], yi, xi);
+                s2 = edge_sign(surf->vertex2[1], surf->vertex3[1], surf->vertex2[0], surf->vertex3[0], yi, xi);
+                s3 = edge_sign(surf->vertex3[1], surf->vertex1[1], surf->vertex3[0], surf->vertex1[0], yi, xi);
+            }
+            // normal > 0.0f (the sign bit clear and not zero): edges reject above 0, else below
+            reject = nrm.i > 0 ? 1 : -1;
+            if (s1 == reject || s2 == reject || s3 == reject) {
+                return 0;
+            }
+            sureEdges = s1 != 0 && s2 != 0 && s3 != 0;
         }
 
         offset = surf->normal.x * x + surf->normal.y * y + surf->normal.z * z + surf->originOffset;
@@ -72,6 +121,9 @@ static s32 wall_one(struct Surface *surf, struct WallCollisionData *data, f32 x,
 
         px = x;
         pz = z;
+        if (sureEdges) {
+            goto edges_pass;
+        }
 
         //! (Quantum Tunneling) Due to issues with the vertices walls choose and
         //  the fact they are floating point, certain floating point positions
@@ -128,6 +180,7 @@ static s32 wall_one(struct Surface *surf, struct WallCollisionData *data, f32 x,
             }
         }
 
+    edges_pass:
         // Determine if checking for the camera or not.
         if (gCheckingSurfaceCollisionsForCamera) {
             if (surf->flags & SURFACE_FLAG_NO_CAM_COLLISION) {
@@ -546,7 +599,6 @@ struct SurfCache {
     u16 count;
     const struct SurfRec *recs; // NULL: did not fit, use the list
 };
-
 static struct SurfCache sSurfCache[2][NUM_CELLS][NUM_CELLS]; // walls, floors
 static u32 sSurfGen = 1, sSurfCacheUsed, sSurfCacheGen;
 
