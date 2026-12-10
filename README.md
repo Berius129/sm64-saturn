@@ -25,11 +25,12 @@ Playable in Mednafen with the 4 MB RAM cartridge:
 - **Sound effects:** rendered the same way and played on SCSP voices, with distance volume and
   pan. Mario's and the menus' stay in sound RAM; each level's others come in a pack read from
   the CD as the level starts.
-- **Frame rate:** 30 fps in the castle and Bob-omb Battlefield, a little less elsewhere (see
-  below), with compromises:
+- **Frame rate:** 30 fps in the castle, Bob-omb Battlefield and Whomp's Fortress, a little less
+  in Castle Grounds (see below), with compromises:
   - Level of detail, and flat-shaded far geometry.
   - Objects beyond 1500 units of Mario and the camera run every other frame, and every fourth
     beyond 3000.
+  - Objects are drawn up to 2000 units from Mario (4000 in the original).
   - Only Mario has a shadow, worked out every other frame.
   - Characters' eyes, cap emblem and buttons are flat colors where a triangle of them is at most
     4 pixels across on screen.
@@ -163,8 +164,8 @@ own work, and the slower one sets the frame. The scenes are `saturn/bench.sh`'s,
 |---|---|---|---|
 | Castle Grounds (`2400`) | 35.5 | 32.1 | 33.4 |
 | Castle inside (`2400 WARP=1900`) | 33.3 | 22.9 | 30.7 |
-| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.3 | 30.2 | 26.5 |
-| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 35.0 | 33.8 | 34.2 |
+| Bob-omb Battlefield (`2400 WARP=1900 LEVELWARP=9`) | 33.3 | 29.9 | 26.4 |
+| Whomp's Fortress (`2400 WARP=1900 LEVELWARP=24`) | 33.3 | 31.3 | 32.7 |
 
 Measured earlier, outside the bench scenes: the intro's close-up of Peach takes about 75 ms a
 frame, and the title screen with Mario's head about 133 ms.

@@ -45,6 +45,11 @@ struct GraphNodeLevelOfDetail *__wrap_init_graph_node_render_range(struct AllocO
 // enemy's walk) slows down until Mario comes closer. Objects that do not track their distance
 // to him (trees) get it as |dx| + |dz|. Mario, platforms (they carry him), held objects and
 // objects meant to act from afar are never skipped.
+// Also a compromise: objects are drawn up to DRAW_DIST_MAX from Mario (the game's default is
+// 4000; it already uses 2000 in Tick Tock Clock). Coins, enemies and signs appear closer.
+// cur_obj_update() hides objects beyond their oDrawingDistance; platforms (collision) and
+// objects that do not track their distance to Mario (cutscene characters) are left alone, as
+// there. Whomp's Fortress: 35.0 -> 33.3 ms a frame.
 // Replaces cur_obj_update() through the linker's --wrap (see the Makefile).
 #include "game/object_list_processor.h"
 #include "game/level_update.h"
@@ -55,6 +60,7 @@ struct GraphNodeLevelOfDetail *__wrap_init_graph_node_render_range(struct AllocO
 #include "object_constants.h"
 
 #define THROTTLE_DIST 1500.0f
+#define DRAW_DIST_MAX 2000.0f
 #ifndef SAT_BHV_STATS
 #define SAT_BHV_STATS (SAT_INSTR >= 2) // bench.sh INSTR=2: time per behavior
 #endif
@@ -135,6 +141,10 @@ void __wrap_cur_obj_update(void) {
     // (by its place in the pool, not its address: the pool moves with every build, and with it
     // the frames far objects ran on, so two builds played differently)
     const u32 phase = gGlobalTimer + (u32) (o - gObjectPool);
+
+    if (f_bits(o->oDrawingDistance) > f_bits(DRAW_DIST_MAX)) {
+        o->oDrawingDistance = DRAW_DIST_MAX;
+    }
 
     // Near: every frame. Beyond THROTTLE_DIST: even phases. Beyond twice: one phase in four.
     // Never during cutscenes (the intro's Lakitu and his cloud moved in jerks)
