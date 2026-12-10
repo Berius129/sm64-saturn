@@ -179,6 +179,10 @@ per object behavior. The log's `hash polys` line sums up what the bench frame dr
 order, as when the master takes another share of the native meshes) (`build/bench.png`, a thumbnail of the
 screen, can show the frame before, depending on timing).
 
+`ACT=<n>` enters that act of the warped-to level. `TOUR=1`, in Bob-omb Battlefield, puts Mario at
+each of the 36 points of Koopa the Quick's race in turn and logs a line per point (frames by
+length, each SH-2's time): `saturn/bench.sh 5300 WARP=1900 LEVELWARP=9 ACT=2 TOUR=1 INSTR=0`.
+
 ## Limitations
 
 - **Sound effects:**

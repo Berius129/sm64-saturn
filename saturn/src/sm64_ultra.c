@@ -9,6 +9,9 @@
 #include "game/game_init.h"
 #include "game/camera.h"
 #include "game/object_list_processor.h"
+#include "sm64.h"
+#include "game/mario.h"
+#include "engine/math_util.h"
 #include "sat_bridge.h"
 
 extern s16 gDialogID; // src/game/ingame_menu.c, not in any header
@@ -156,7 +159,55 @@ void initiate_warp(s16 destLevel, s16 destArea, s16 destWarpNode, s32 arg3);
 void set_play_mode(s16 playMode);
 extern const unsigned int sat_debug_health;
 extern const unsigned int sat_skip_menus;
+extern const unsigned int sat_tour;
+extern volatile int gSatTourPoint;
 static u32 sFrames;
+
+// Bench TOUR=1 (sat_main.c): Koopa the Quick's race path in Bob-omb Battlefield
+// (levels/bob/areas/1/trajectory.inc.c). Mario is dropped on each point, facing the next, for
+// TOUR_FRAMES; the second half is measured, once the camera has caught up.
+#define TOUR_FRAMES 90
+static const s16 sTourPath[][3] = {
+    { -2220, 204, 5520 }, { -2020, 204, 5820 }, { 760, 765, 5680 },   { 1920, 768, 5040 },
+    { 2000, 768, 4360 },  { 1240, 768, 3600 },  { -280, 768, 2720 },  { -1680, 768, 1840 },
+    { -2280, 0, 1800 },   { -2720, 0, 1120 },   { -2520, 0, 480 },    { -1720, 0, 120 },
+    { 560, 630, -840 },   { 2700, 1571, -1500 }, { 4520, 1830, -2600 }, { 6240, 1943, -3500 },
+    { 6380, 2066, -6180 }, { 4000, 2390, -7720 }, { -120, 2608, -5515 }, { -180, 2641, -4860 },
+    { 580, 2769, -3380 }, { 1670, 2867, -2580 }, { 2216, 2900, -2126 }, { 3167, 2965, -1870 },
+    { 4069, 3050, -2487 }, { 4880, 3037, -3416 }, { 5020, 3181, -5760 }, { 4660, 3354, -6300 },
+    { 3940, 3514, -6800 }, { 3200, 3619, -6850 }, { 1290, 3768, -5793 }, { 1150, 3900, -3670 },
+    { 2980, 4046, -2930 }, { 4334, 4186, -3680 }, { 4180, 4242, -4220 }, { 3660, 4242, -4380 },
+};
+#define TOUR_POINTS ((s32) (sizeof(sTourPath) / sizeof(sTourPath[0])))
+
+static void sat_tour_step(struct MarioState *m) {
+    static u32 sTourFrames;
+    s32 i;
+
+    if (gCurrLevelNum != LEVEL_BOB || gMarioObject == NULL) {
+        return;
+    }
+    i = sTourFrames / TOUR_FRAMES;
+    if (i >= TOUR_POINTS) {
+        gSatTourPoint = -1;
+        return;
+    }
+    if (sTourFrames % TOUR_FRAMES == 0) {
+        const s32 j = i + 1 < TOUR_POINTS ? i + 1 : i - 1;
+
+        m->pos[0] = sTourPath[i][0];
+        m->pos[1] = sTourPath[i][1] + 100;
+        m->pos[2] = sTourPath[i][2];
+        vec3f_set(m->vel, 0, 0, 0);
+        m->forwardVel = 0;
+        m->faceAngle[1] = atan2s(sTourPath[j][2] - sTourPath[i][2], sTourPath[j][0] - sTourPath[i][0]);
+        set_mario_action(m, ACT_FREEFALL, 0);
+        gSatTourPoint = -1;
+    } else if (sTourFrames % TOUR_FRAMES == TOUR_FRAMES / 2) {
+        gSatTourPoint = i;
+    }
+    sTourFrames++;
+}
 
 // Video: one call per frame, used as the per-frame hook.
 void osViSwapBuffer(UNUSED void *vaddr) {
@@ -171,6 +222,9 @@ void osViSwapBuffer(UNUSED void *vaddr) {
     static u32 sHealthFrames;
     if (sat_debug_health != 0 && ++sHealthFrames > 1600 && m->health > 0x100) {
         m->health = sat_debug_health;
+    }
+    if (sat_tour) {
+        sat_tour_step(m);
     }
     sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action, m->actionArg,
                   gCamera != NULL ? gCamera->cutscene : -1, gDialogID);

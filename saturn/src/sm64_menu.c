@@ -79,7 +79,13 @@ static s32 sat_choose_act(UNUSED s16 arg, UNUSED s32 reg) {
     const u8 flags = save_file_get_star_flags(gCurrSaveFileNum - 1, COURSE_NUM_TO_INDEX(gCurrCourseNum));
     s32 act;
 
+    extern const unsigned int sat_bench_act; // sat_main.c: bench.sh ACT=<n>
+
     gCurrActNum = 1;
+    if (sat_bench_act != 0) {
+        gCurrActNum = sat_bench_act;
+        return 0;
+    }
     for (act = 0; act < 6; act++) {
         if (!(flags & (1 << act))) {
             gCurrActNum = act + 1;

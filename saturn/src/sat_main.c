@@ -37,6 +37,7 @@ static uint32_t _worst_ticks;
 static uint32_t _vblank_phase;
 static volatile uint32_t _vblanks;
 static uint32_t _frame_vblanks; // how many the last frame took
+static volatile uint32_t _slave_last_ticks; // the slave's last frame (read uncached)
 
 unsigned int sat_vblank_count(void) {
     return _vblanks;
@@ -97,6 +98,18 @@ static bool _title_in; // the title's overlay is in the cart (sat_title_enter())
 #define SAT_DEBUG_HEALTH 0
 #endif
 const unsigned int sat_debug_health = SAT_DEBUG_HEALTH;
+// Bench: ACT=<n> enters that act of the level (LEVELWARP), not the first one without a star.
+// TOUR=1 (Bob-omb Battlefield): Mario is put at each point of Koopa the Quick's race in turn
+// (sm64_ultra.c), and the log gets a line per point: frames by length, master work.
+#ifndef SAT_BENCH_ACT
+#define SAT_BENCH_ACT 0
+#endif
+#ifndef SAT_TOUR
+#define SAT_TOUR 0
+#endif
+const unsigned int sat_bench_act = SAT_BENCH_ACT;
+const unsigned int sat_tour = SAT_TOUR;
+volatile int gSatTourPoint = -1; // sm64_ultra.c: the point being measured, -1 between them
 #ifndef SAT_DLDUMP
 #define SAT_DLDUMP 0
 #endif
@@ -283,7 +296,11 @@ unsigned short sat_ticks(void) {
 void sat_show_profile(const char *const *names, const unsigned int *ticks, const unsigned int *calls,
                       int count, int frames) {
 #if SAT_BENCH_FRAME
-    // Only the last report before the bench frame stays in the log
+    // Only the last report before the bench frame stays in the log (none on a tour, TOUR=1: its
+    // lines fill the log; TOUR=2 keeps it, for a bench frame on one point)
+    if (SAT_TOUR == 1) {
+        return;
+    }
     _blog_len = _blog_keep;
     BLOG("perfil %i frames\n", frames);
     for (int i = 0; i < count; i++) {
@@ -653,7 +670,9 @@ static void __used __noinline _slave_job(void) {
 
     const uint16_t t0 = cpu_frt_count_get();
     sm64_export_polys(_slave_dl, &_slave_polys);
-    _frame_ticks[SAT_TICKS_EXPORT] += (uint16_t) (cpu_frt_count_get() - t0);
+    const uint16_t export_ticks = cpu_frt_count_get() - t0;
+    _frame_ticks[SAT_TICKS_EXPORT] += export_ticks;
+    _slave_last_ticks = export_ticks;
 
     _slave_busy = 0;
 }
@@ -871,8 +890,8 @@ void sat_read_pad(struct SatPad *pad) {
         pad->stick_x = 0;
         return;
     }
-    // After the intro, walk in a slow circle
-    if (SAT_AUTOPLAY && !_dialog_open && _frame > 1700) {
+    // After the intro, walk in a slow circle (on the tour Mario stands where he is put)
+    if (SAT_AUTOPLAY && !SAT_TOUR && !_dialog_open && _frame > 1700) {
         pad->stick_y = 60;
         pad->stick_x = 30;
         return;
@@ -1018,6 +1037,37 @@ void sat_end_frame(int level, int x, int y, int z, unsigned int action, int acti
     }
 #endif
     _level = level;
+#if SAT_BENCH_FRAME && SAT_TOUR
+    {
+        static int point = -1;
+        static uint32_t n, vb[4], work, worstWork, slave, worstSlave;
+
+        if (gSatTourPoint != point) {
+            if (point >= 0 && n > 0) {
+                BLOG("tour %2i 2vb %2lu 3vb %2lu 4vb %2lu 5+ %2lu | maestro %2lu.%lu max %2lu.%lu | esclavo %2lu.%lu max %2lu.%lu\n",
+                     point, vb[0], vb[1], vb[2], vb[3], work / n / 1000, work / n % 1000 / 100,
+                     worstWork / 1000, worstWork % 1000 / 100, slave / n / 1000, slave / n % 1000 / 100,
+                     worstSlave / 1000, worstSlave % 1000 / 100);
+                if (SAT_TOUR == 1) {
+                    _blog_keep = _blog_len;
+                }
+            }
+            point = gSatTourPoint;
+            n = work = worstWork = slave = worstSlave = 0;
+            memset(vb, 0, sizeof(vb));
+        } else if (point >= 0) {
+            const uint32_t f = _frame_vblanks < 2 ? 0 : (_frame_vblanks > 5 ? 3 : _frame_vblanks - 2);
+
+            vb[f]++;
+            n++;
+            work += us;
+            worstWork = us > worstWork ? us : worstWork;
+            const uint32_t sl = _ticks_to_us(*SAT_UNCACHED(&_slave_last_ticks));
+            slave += sl;
+            worstSlave = sl > worstSlave ? sl : worstSlave;
+        }
+    }
+#endif
 
     _stall_vblanks = 0;
 
