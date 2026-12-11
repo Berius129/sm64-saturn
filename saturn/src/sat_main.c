@@ -109,6 +109,12 @@ const unsigned int sat_debug_health = SAT_DEBUG_HEALTH;
 #endif
 const unsigned int sat_bench_act = SAT_BENCH_ACT;
 const unsigned int sat_tour = SAT_TOUR;
+// RACE=1 (with TOUR=1): the race itself, Mario following Koopa; a line per stretch of his path.
+// +2: Koopa not drawn, +4: no race timer (what each costs; the game plays the same)
+#ifndef SAT_RACE
+#define SAT_RACE 0
+#endif
+const unsigned int sat_race = SAT_RACE;
 volatile int gSatTourPoint = -1; // sm64_ultra.c: the point being measured, -1 between them
 #ifndef SAT_DLDUMP
 #define SAT_DLDUMP 0

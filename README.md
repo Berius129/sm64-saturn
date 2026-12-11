@@ -182,6 +182,8 @@ screen, can show the frame before, depending on timing).
 `ACT=<n>` enters that act of the warped-to level. `TOUR=1`, in Bob-omb Battlefield, puts Mario at
 each of the 36 points of Koopa the Quick's race in turn and logs a line per point (frames by
 length, each SH-2's time): `saturn/bench.sh 5300 WARP=1900 LEVELWARP=9 ACT=2 TOUR=1 INSTR=0`.
+`RACE=1` (with `TOUR=1`, to frame 5600) runs the race itself, as if Mario had accepted, with
+Mario 16 frames behind Koopa; `RACE=3` also hides Koopa, `RACE=5` the race timer.
 
 ## Limitations
 

@@ -12,6 +12,11 @@
 #include "sm64.h"
 #include "game/mario.h"
 #include "engine/math_util.h"
+#include "behavior_data.h"
+#include "object_constants.h"
+#include "object_fields.h"
+#include "game/object_helpers.h"
+#include "game/memory.h"
 #include "sat_bridge.h"
 
 extern s16 gDialogID; // src/game/ingame_menu.c, not in any header
@@ -160,6 +165,7 @@ void set_play_mode(s16 playMode);
 extern const unsigned int sat_debug_health;
 extern const unsigned int sat_skip_menus;
 extern const unsigned int sat_tour;
+extern const unsigned int sat_race;
 extern volatile int gSatTourPoint;
 static u32 sFrames;
 
@@ -209,6 +215,92 @@ static void sat_tour_step(struct MarioState *m) {
     sTourFrames++;
 }
 
+// Bench RACE=1 (with TOUR=1): Koopa the Quick races as if Mario had said yes, and Mario follows
+// RACE_TRAIL frames behind him on the spot Koopa was then (always on his path). The point
+// measured is Koopa's waypoint. RACE +2 hides Koopa, +4 the timer: the game plays the same.
+#define RACE_TRAIL 16
+extern const Trajectory bob_seg7_trajectory_koopa[];
+
+static void sat_race_step(struct MarioState *m) {
+    static struct Object *sKoopa;
+    static s16 sTrail[RACE_TRAIL][4];
+    static u32 sRaceFrames;
+    struct Object *k = sKoopa;
+    s32 t;
+
+    if (gCurrLevelNum != LEVEL_BOB || gMarioObject == NULL) {
+        return;
+    }
+    if (k == NULL) {
+        const void *bhv = segmented_to_virtual(bhvKoopa);
+        s32 i;
+
+        for (i = 0; i < OBJECT_POOL_CAPACITY; i++) {
+            struct Object *o = &gObjectPool[i];
+
+            if ((o->activeFlags & ACTIVE_FLAG_ACTIVE) && o->behavior == bhv
+                && o->oKoopaMovementType == KOOPA_BP_KOOPA_THE_QUICK_BOB) {
+                k = o;
+            }
+        }
+        if (k == NULL) {
+            return;
+        }
+        // koopa_the_quick_act_show_init_text(), answer yes
+        {
+            struct Object *prev = gCurrentObject;
+
+            gCurrentObject = k;
+            gMarioShotFromCannon = FALSE;
+            k->oAction = k->oPrevAction = KOOPA_THE_QUICK_ACT_RACE;
+            k->oSubAction = 0;
+            k->oTimer = 0;
+            k->oForwardVel = 0.0f;
+            k->parentObj = cur_obj_nearest_object_with_behavior(bhvKoopaRaceEndpoint);
+            k->oPathedStartWaypoint = k->oPathedPrevWaypoint = segmented_to_virtual(bob_seg7_trajectory_koopa);
+            k->oKoopaTurningAwayFromWall = FALSE;
+            k->oFlags |= OBJ_FLAG_ACTIVE_FROM_AFAR;
+            gCurrentObject = prev;
+        }
+        sKoopa = k;
+        // Until he has run RACE_TRAIL frames: behind his start, away from the first stretch
+        {
+            const s16 *w = (const s16 *) segmented_to_virtual(bob_seg7_trajectory_koopa);
+            const s16 yaw = atan2s(w[7] - w[3], w[5] - w[1]);
+
+            for (t = 0; t < RACE_TRAIL; t++) {
+                sTrail[t][0] = (s16) (k->oPosX - sins(yaw) * 400.0f);
+                sTrail[t][1] = (s16) k->oPosY;
+                sTrail[t][2] = (s16) (k->oPosZ - coss(yaw) * 400.0f);
+                sTrail[t][3] = yaw;
+            }
+        }
+    }
+    if (sat_race & 2) {
+        k->header.gfx.node.flags |= GRAPH_RENDER_INVISIBLE;
+    }
+    if (sat_race & 4) {
+        gHudDisplay.flags &= ~HUD_DISPLAY_FLAG_TIMER;
+    }
+    gSatTourPoint = k->oAction == KOOPA_THE_QUICK_ACT_RACE && k->oTimer > 50
+                        ? (s32) (k->oPathedPrevWaypointFlags & WAYPOINT_MASK_00FF)
+                        : -1;
+    t = sRaceFrames % RACE_TRAIL;
+    m->pos[0] = sTrail[t][0];
+    m->pos[1] = sTrail[t][1];
+    m->pos[2] = sTrail[t][2];
+    m->faceAngle[1] = sTrail[t][3];
+    vec3f_set(m->vel, 0, 0, 0);
+    m->forwardVel = 0;
+    if (k->oTimer > 50) {
+        sTrail[t][0] = (s16) k->oPosX;
+        sTrail[t][1] = (s16) k->oPosY;
+        sTrail[t][2] = (s16) k->oPosZ;
+        sTrail[t][3] = (s16) k->oMoveAngleYaw;
+    }
+    sRaceFrames++;
+}
+
 // Video: one call per frame, used as the per-frame hook.
 void osViSwapBuffer(UNUSED void *vaddr) {
     struct MarioState *m = &gMarioStates[0];
@@ -223,7 +315,9 @@ void osViSwapBuffer(UNUSED void *vaddr) {
     if (sat_debug_health != 0 && ++sHealthFrames > 1600 && m->health > 0x100) {
         m->health = sat_debug_health;
     }
-    if (sat_tour) {
+    if (sat_tour && sat_race) {
+        sat_race_step(m);
+    } else if (sat_tour) {
         sat_tour_step(m);
     }
     sat_end_frame(gCurrLevelNum, (s32) m->pos[0], (s32) m->pos[1], (s32) m->pos[2], m->action, m->actionArg,
