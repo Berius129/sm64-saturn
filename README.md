@@ -34,6 +34,8 @@ Playable in Mednafen with the 4 MB RAM cartridge:
   - Only Mario has a shadow, worked out every other frame.
   - Characters' eyes, cap emblem and buttons are flat colors where a triangle of them is at most
     4 pixels across on screen.
+  - Koopa's head: triangles that only show one color of their texture are lit flat-color
+    triangles (`saturn/lowpoly.py`, run at build time; `LOWPOLY=0` builds the original).
 
 Phases:
 
@@ -75,6 +77,7 @@ it a `.bank_*` section, a rule in the `Makefile` and an entry in `_banks[]`.
 | `sm64/` | decomp (submodule) |
 | `libyaul/` | Saturn SDK (submodule) |
 | `saturn/` | the port: sources in `src/`, build scripts, `bench.sh` |
+| `saturn/lowpoly.py` | simplified character display lists, generated from the decomp's at build time |
 | `saturn/audio/` | music and sound effect renderer and packers (run on the build machine) |
 | `toolchain/build-sh2.sh` | builds a big-endian SH-2 GCC 14 toolchain into `toolchain/sh2` |
 | `emu/build-emu.sh` | builds SDL2 + Mednafen (Saturn only) into `emu/local` |

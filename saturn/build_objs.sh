@@ -33,13 +33,18 @@ DATA="data/behavior_data.c levels/scripts.c
   levels/bob/leveldata.c levels/bob/script.c levels/bob/geo.c bin/generic.c
   levels/wf/leveldata.c levels/wf/script.c levels/wf/geo.c bin/grass.c build/us/bin/cloud_floor_skybox.c
   actors/group1.c actors/group1_geo.c
-  actors/group3.c actors/group3_geo.c actors/group14.c actors/group14_geo.c
+  actors/group3.c actors/group3_geo.c build/us/actors/group14.c actors/group14_geo.c
   actors/common0.c actors/common0_geo.c actors/common1.c actors/common1_geo.c
   actors/group0.c actors/group0_geo.c actors/group10.c actors/group10_geo.c actors/group15.c actors/group15_geo.c
   bin/segment2.c bin/outside.c bin/inside.c build/us/bin/water_skybox.c
   build/us/assets/mario_anim_data.c build/us/assets/demo_data.c"
 
 mkdir -p "$OUT"
+# Simplified models (saturn/lowpoly.py): group14 (Koopa) with them, generated from the decomp's
+lp=build/us/actors/group14.c
+if ! [ "$lp" -nt ../saturn/lowpoly.py ] || ! [ "$lp" -nt actors/koopa/model.inc.c ]; then
+    python3 ../saturn/lowpoly.py
+fi
 # INSTR=1 (bench.sh) times the renderer and the game loop in detail (the profile's breakdown
 # rows); without it those timers stay out of the hot loops. Switching rebuilds what uses it.
 INSTR="${INSTR:-0}"

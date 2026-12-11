@@ -1405,6 +1405,33 @@ static void __noreturn _game_main(void) {
     }
 }
 
+// Simplified character models (saturn/lowpoly.py, a compromise for frame rate): their geo
+// layouts, in the cart just read, point at the new display lists instead of the originals.
+// LOWPOLY=0 builds keep the originals (to measure what they cost).
+#ifndef SAT_LOWPOLY
+#define SAT_LOWPOLY 1
+#endif
+static void _lowpoly_patch(void) {
+    extern const void *const sat_lowpoly_table[];
+    extern const uintptr_t *const sat_lowpoly_geos[];
+
+    if (!SAT_LOWPOLY) {
+        return;
+    }
+    for (const uintptr_t *const *g = sat_lowpoly_geos; *g != NULL; g++) {
+        uintptr_t *w = (uintptr_t *) *g;
+
+        // To GEO_END (no layout of these is longer than 256 words)
+        for (int i = 0; i < 256 && w[i] != 0x01000000; i++) {
+            for (const void *const *t = sat_lowpoly_table; *t != NULL; t += 2) {
+                if (w[i] == (uintptr_t) t[0]) {
+                    w[i] = (uintptr_t) t[1];
+                }
+            }
+        }
+    }
+}
+
 int main(void) {
     dbgio_init();
     dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
@@ -1414,6 +1441,7 @@ int main(void) {
     cpu_frt_count_set(0);
 
     _load_cart_data();
+    _lowpoly_patch();
     // After the last read from the disc: from here on the drive plays music
     if (!sat_skip_menus) {
         sat_music_init();
