@@ -2724,58 +2724,79 @@ static inline struct XVtx *clip_polygon(s32 *count, u32 planes) {
 // on). Sprites can only repeat, so such triangles are cut along the edges they cross: the
 // piece over the texture gets it as usual, the rest are Gouraud polygons in the edge colors.
 
-// Distance in texels to one edge of a UV box (0: s = box[0], 1: s = box[1], 2: t = box[2],
-// 3: t = box[3]), >= 0 on the box's side
-static s32 uv_dist(const struct XVtx *v, s32 edge, const s32 *box) {
+// Distance in texels to one of the render tile's texture edges (0: s = 0, 1: s = w, 2: t = 0,
+// 3: t = h), >= 0 on the texture's side
+static s32 uv_dist(const struct XVtx *v, s32 edge) {
     switch (edge) {
-        case 0: return v->s - box[0];
-        case 1: return box[1] - v->s;
-        case 2: return v->t - box[2];
-        default: return box[3] - v->t;
+        case 0: return v->s;
+        case 1: return sTexInfo.w - v->s;
+        case 2: return v->t;
+        default: return sTexInfo.h - v->t;
     }
 }
 
-// The part of polygon src (n vertices) on the box's side of an edge (inside), or past it, at
-// most max vertices. Returns its vertex count.
-static s32 uv_clip_box(const struct XVtx *src, s32 n, s32 edge, s32 inside, struct XVtx *dst, const s32 *box,
-                       s32 max) {
-    const struct XVtx *a = &src[n - 1];
-    s32 da = inside ? uv_dist(a, edge, box) : -uv_dist(a, edge, box), i, m = 0;
+// Splits polygon src (n vertices) by one of the render tile's texture edges: the part on the
+// texture's side into in (returns its vertex count), the part past it into past (*npast), at
+// most MAX_CLIP_VERTS each. Both parts share the points where the edges cross it (the same
+// fraction either way), worked out once. With all of it inside, in is src and nothing is copied.
+static s32 uv_split(struct XVtx *src, s32 n, s32 edge, struct XVtx **in, struct XVtx *past, s32 *npast) {
+    s32 d[MAX_CLIP_VERTS], i, m = 0, mp = 0, any_out = FALSE;
+    struct XVtx *dst = *in;
+    const struct XVtx *a;
+    s32 da;
 
     for (i = 0; i < n; i++) {
+        d[i] = uv_dist(&src[i], edge);
+        any_out |= d[i] <= 0;
+    }
+    if (!any_out) {
+        *in = src;
+        *npast = 0;
+        return n;
+    }
+    a = &src[n - 1];
+    da = d[n - 1];
+    for (i = 0; i < n; i++) {
         const struct XVtx *b = &src[i];
-        const s32 db = inside ? uv_dist(b, edge, box) : -uv_dist(b, edge, box);
+        const s32 db = d[i];
 
-        if (((da > 0 && db < 0) || (da < 0 && db > 0)) && m < max) {
-            struct XVtx *v = &dst[m++];
+        if ((da > 0 && db < 0) || (da < 0 && db > 0)) {
+            struct XVtx v;
             s32 x, y;
 
-            lerp_vertex(a, b, da, db, v);
+            lerp_vertex(a, b, da, db, &v);
             // Exactly on the edge, whatever the rounding
-            if (edge < 2) {
-                v->s = box[edge];
+            if (edge == 0) {
+                v.s = 0;
+            } else if (edge == 1) {
+                v.s = sTexInfo.w;
+            } else if (edge == 2) {
+                v.t = 0;
             } else {
-                v->t = box[edge];
+                v.t = sTexInfo.h;
             }
-            project(v->cx, v->cy, v->cw, &x, &y);
-            v->x = x;
-            v->y = y;
-            v->out = 0;
+            project(v.cx, v.cy, v.cw, &x, &y);
+            v.x = x;
+            v.y = y;
+            v.out = 0;
+            if (m < MAX_CLIP_VERTS) {
+                dst[m++] = v;
+            }
+            if (mp < MAX_CLIP_VERTS) {
+                past[mp++] = v;
+            }
         }
-        if (db >= 0 && m < max) {
+        if (db >= 0 && m < MAX_CLIP_VERTS) {
             dst[m++] = *b;
+        }
+        if (db <= 0 && mp < MAX_CLIP_VERTS) {
+            past[mp++] = *b;
         }
         a = b;
         da = db;
     }
+    *npast = mp;
     return m;
-}
-
-// The same against the render tile's texture
-static s32 uv_clip(const struct XVtx *src, s32 n, s32 edge, s32 inside, struct XVtx *dst) {
-    const s32 box[4] = { 0, sTexInfo.w, 0, sTexInfo.h };
-
-    return uv_clip_box(src, n, edge, inside, dst, box, MAX_CLIP_VERTS);
 }
 
 
@@ -2794,10 +2815,12 @@ static void draw_clamped(const struct XVtx *v0, const struct XVtx *v1, const str
     poly[1] = *v1;
     poly[2] = *v2;
     for (edge = 0; edge < 4; edge++) {
+        struct XVtx *in = next;
+
         if (!(sTexInfo.clamp & (edge < 2 ? CLAMP_S : CLAMP_T))) {
             continue;
         }
-        m = uv_clip(poly, n, edge, FALSE, past);
+        n = uv_split(poly, n, edge, &in, past, &m);
         for (i = 1; i + 1 < m; i++) {
             if (!sTexInfo.over_shade) { // the shade under it shows there
                 sShadeAdditive = keep_face_texture();
@@ -2805,13 +2828,14 @@ static void draw_clamped(const struct XVtx *v0, const struct XVtx *v1, const str
                 sShadeAdditive = FALSE;
             }
         }
-        n = uv_clip(poly, n, edge, TRUE, next);
         if (n < 3) {
             return;
         }
-        swap = poly;
-        poly = next;
-        next = swap;
+        if (in != poly) {
+            swap = poly;
+            poly = next;
+            next = swap;
+        }
     }
     // The pieces over the texture lie within one texture tile, and their cut edges are
     // boundaries a whole-texture sprite would stick out of: a cut-out of the texture fits them
