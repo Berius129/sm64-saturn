@@ -1412,20 +1412,25 @@ static void __noreturn _game_main(void) {
 #define SAT_LOWPOLY 1
 #endif
 static void _lowpoly_patch(void) {
-    extern const void *const sat_lowpoly_table[];
-    extern const uintptr_t *const sat_lowpoly_geos[];
+    // Per actor group: the display lists replaced (original, new, ..., 0) and their geo layouts
+    extern const void *const sat_lowpoly_group14[], *const sat_lowpoly_common0[];
+    extern const uintptr_t *const sat_lowpoly_group14_geos[], *const sat_lowpoly_common0_geos[];
+    static const void *const *const tables[] = { sat_lowpoly_group14, sat_lowpoly_common0 };
+    static const uintptr_t *const *const geos[] = { sat_lowpoly_group14_geos, sat_lowpoly_common0_geos };
 
     if (!SAT_LOWPOLY) {
         return;
     }
-    for (const uintptr_t *const *g = sat_lowpoly_geos; *g != NULL; g++) {
-        uintptr_t *w = (uintptr_t *) *g;
+    for (unsigned int k = 0; k < sizeof(tables) / sizeof(tables[0]); k++) {
+        for (const uintptr_t *const *g = geos[k]; *g != NULL; g++) {
+            uintptr_t *w = (uintptr_t *) *g;
 
-        // To GEO_END (no layout of these is longer than 256 words)
-        for (int i = 0; i < 256 && w[i] != 0x01000000; i++) {
-            for (const void *const *t = sat_lowpoly_table; *t != NULL; t += 2) {
-                if (w[i] == (uintptr_t) t[0]) {
-                    w[i] = (uintptr_t) t[1];
+            // To GEO_END (no layout of these is longer than 256 words)
+            for (int i = 0; i < 256 && w[i] != 0x01000000; i++) {
+                for (const void *const *t = tables[k]; *t != NULL; t += 2) {
+                    if (w[i] == (uintptr_t) t[0]) {
+                        w[i] = (uintptr_t) t[1];
+                    }
                 }
             }
         }

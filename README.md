@@ -34,8 +34,8 @@ Playable in Mednafen with the 4 MB RAM cartridge:
   - Only Mario has a shadow, worked out every other frame.
   - Characters' eyes, cap emblem and buttons are flat colors where a triangle of them is at most
     4 pixels across on screen.
-  - Koopa's head: triangles that only show one color of their texture are lit flat-color
-    triangles (`saturn/lowpoly.py`, run at build time; `LOWPOLY=0` builds the original).
+  - Koopa's and the Goombas' heads: triangles that only show one color of their texture are lit
+    flat-color triangles (`saturn/lowpoly.py`, run at build time; `LOWPOLY=0` builds the original).
 
 Phases:
 

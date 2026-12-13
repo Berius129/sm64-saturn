@@ -2,7 +2,7 @@
 # Simplified character models, generated at build time from the decomp's (which come from the
 # ROM, so the output stays out of git): sm64/build/us/actors/<group>.c, the group's own source
 # plus the new display lists and the table of those they replace (_lowpoly_patch() in
-# sat_main.c points the geo layouts at them).
+# sat_main.c points the geo layouts at them): group14 (Koopa) and common0 (Goombas).
 #
 # Koopa's head: its eyes, the skin round them and its nostrils are small clamped textures over
 # a head whose texture coordinates run far past them (up to ~120 texels on 32), so the
@@ -11,6 +11,9 @@
 # one color of its texture (clamped edges included) becomes a lit color triangle: the lights
 # times that color, as the N64 modulates the texture by the shade. 85 of the head's 102 are;
 # the 17 that show the eyes or the nostrils keep their texture.
+#
+# The Goomba's head is its face texture (clamped) over the whole head, most of it past the
+# texture's edges: 55 of its 70 triangles only show the edge's brown and become lit triangles.
 #
 #   python3 saturn/lowpoly.py            (from the repository's root; build_objs.sh runs it)
 import math
@@ -217,6 +220,18 @@ def lights_cmds(name):
     return ['gsSPLight(&%s.l, 1),' % name, 'gsSPLight(&%s.a, 2),' % name]
 
 
+def shade_lists(em, shade, white_name, white):
+    """After the textured triangles: texture off, the one-color triangles by lights, and the
+    original's lights (white_name, values white) left set, as the original leaves them"""
+    body = ['gsSPTexture(0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_OFF),', 'gsDPPipeSync(),',
+            'gsDPSetCombineMode(G_CC_SHADE, G_CC_SHADE),']
+    for light in sorted(shade, key=lambda l: l == white):
+        body += lights_cmds(white_name if light == white else em.light(light)) + em.group(shade[light])
+    if white not in shade:
+        body += lights_cmds(white_name)
+    return body + ['gsSPEndDisplayList(),']
+
+
 # ---- Koopa ----
 KOOPA_TEX = {
     'koopa_seg6_texture_06004648': 'koopa_eyes_open', 'koopa_seg6_texture_06004E48': 'koopa_eyes_closed',
@@ -258,42 +273,73 @@ def koopa(em):
             body += ['gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, %s),' % sym, 'gsDPLoadSync(),',
                      load_block(64 if sym == NOSTRILS else 32)]
         body += em.group(ts)
-    body += ['gsSPTexture(0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_OFF),', 'gsDPPipeSync(),',
-             'gsDPSetCombineMode(G_CC_SHADE, G_CC_SHADE),']
-    # The original's lights last: what it leaves set
-    for light in sorted(shade, key=lambda l: l == lights[WHITE]):
-        name = WHITE if light == lights[WHITE] else em.light(light)
-        body += lights_cmds(name) + em.group(shade[light])
-    if lights[WHITE] not in shade:
-        body += lights_cmds(WHITE)
-    body.append('gsSPEndDisplayList(),')
-    em.dl('sat_koopa_head', body, static=True)
+    em.dl('sat_koopa_head', body + shade_lists(em, shade, WHITE, lights[WHITE]), static=True)
     for orig, eyes in (('06007AF8', EYES), ('06007B20', 'koopa_seg6_texture_06004E48')):
         em.dl('sat_koopa_dl_' + orig, ['gsSPDisplayList(koopa_seg6_dl_06007A60),',
                                        'gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, %s),' % eyes,
                                        'gsDPLoadSync(),', load_block(32), 'gsSPBranchList(sat_koopa_head),'])
     ntex = sum(len(ts) for ts in textured.values())
-    return 'Koopa\'s head: %d triangles, %d textured (was %d), %d vertex loads (was 126)' % (len(tris), ntex, sum(1 for t in tris if t['tex']), em.loads)
+    return ('Koopa\'s head: %d triangles, %d textured (was %d), %d vertex loads (was 126)'
+            % (len(tris), ntex, sum(1 for t in tris if t['tex']), em.loads),
+            [('koopa_seg6_dl_' + o, 'sat_koopa_dl_' + o) for o in ('06007AF8', '06007B20')],
+            ['koopa_with_shell_geo', 'koopa_without_shell_geo'])
+
+
+# ---- Goomba ----
+GOOMBA_FACE = 'goomba_seg8_texture_08019D30'
+GOOMBA_BLINK = 'goomba_seg8_texture_0801A530'
+GOOMBA_WHITE = 'goomba_seg8_lights_0801AD30'
+
+
+def goomba(em):
+    vtx, lights, dls = parse(os.path.join(ROOT, 'actors/goomba/model.inc.c'))
+    face = Texture(os.path.join(ROOT, 'actors/goomba/goomba_face.rgba16.png'))
+    blink = Texture(os.path.join(ROOT, 'actors/goomba/goomba_face_blink.rgba16.png'))
+    # 0801B5C8 (eyes open) and 0801B5F0 (blinking) differ only in the face's texture
+    tris = walk(dls, vtx, 'goomba_seg8_dl_0801B5C8')
+    textured, shade = [], {}
+    for t in tris:
+        light = lights[t['light']]
+        uv = [(v['tc'][0] / 32.0, v['tc'][1] / 32.0) for v in t['v']]
+        cols = face.colors(uv) | blink.colors(uv)
+        if len(cols) > 1:
+            textured.append(tuple(v['pos'] + v['tc'] + v['c'] for v in t['v']))
+            continue
+        shade.setdefault(color_lights(light, cols.pop()), []).append(tuple(v['pos'] + (0, 0) + v['c'] for v in t['v']))
+    body = lights_cmds(GOOMBA_WHITE) + em.group(textured)  # the texture is loaded by the two lists below
+    em.dl('sat_goomba_head', body + shade_lists(em, shade, GOOMBA_WHITE, lights[GOOMBA_WHITE]), static=True)
+    for orig, sym in (('0801B5C8', GOOMBA_FACE), ('0801B5F0', GOOMBA_BLINK)):
+        em.dl('sat_goomba_dl_' + orig, ['gsSPDisplayList(goomba_seg8_dl_0801B560),',
+                                        'gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, %s),' % sym,
+                                        'gsDPLoadSync(),', load_block(32), 'gsSPBranchList(sat_goomba_head),'])
+    return ('Goomba\'s head: %d triangles, %d textured (was %d), %d vertex loads (was 90)'
+            % (len(tris), len(textured), len(tris), em.loads),
+            [('goomba_seg8_dl_' + o, 'sat_goomba_dl_' + o) for o in ('0801B5C8', '0801B5F0')],
+            ['goomba_geo'])
+
+
+GROUPS = (('group14', 'sat_koopa', koopa), ('common0', 'sat_goomba', goomba))
 
 
 def main():
-    em = Emitter('sat_koopa')
-    summary = koopa(em)
-    out = os.path.join(ROOT, 'build/us/actors/group14.c')
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out + '.tmp', 'w') as f:
-        f.write('// Generated by saturn/lowpoly.py. %s\n' % summary)
-        f.write('#include "../../../actors/group14.c"\n\n')
-        f.write('\n'.join(em.lines))
-        f.write('\n// The display lists the ones above replace (_lowpoly_patch() in sat_main.c)\n')
-        f.write('const void *const sat_lowpoly_table[] = {\n')
-        for o in ('06007AF8', '06007B20'):
-            f.write('    koopa_seg6_dl_%s, sat_koopa_dl_%s,\n' % (o, o))
-        f.write('    0,\n};\n')
-        f.write('\n// The geo layouts that use them\nextern const GeoLayout koopa_with_shell_geo[], koopa_without_shell_geo[];\n')
-        f.write('const GeoLayout *const sat_lowpoly_geos[] = { koopa_with_shell_geo, koopa_without_shell_geo, 0 };\n')
-    os.replace(out + '.tmp', out)
-    print(summary)
+    for group, prefix, model in GROUPS:
+        em = Emitter(prefix)
+        summary, pairs, geos = model(em)
+        out = os.path.join(ROOT, 'build/us/actors/%s.c' % group)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out + '.tmp', 'w') as f:
+            f.write('// Generated by saturn/lowpoly.py. %s\n' % summary)
+            f.write('#include "../../../actors/%s.c"\n\n' % group)
+            f.write('\n'.join(em.lines))
+            f.write('\n// The display lists the ones above replace (_lowpoly_patch() in sat_main.c)\n')
+            f.write('const void *const sat_lowpoly_%s[] = {\n' % group)
+            for o, n in pairs:
+                f.write('    %s, %s,\n' % (o, n))
+            f.write('    0,\n};\n')
+            f.write('\n// The geo layouts that use them\nextern const GeoLayout %s;\n' % ', '.join(g + '[]' for g in geos))
+            f.write('const GeoLayout *const sat_lowpoly_%s_geos[] = { %s, 0 };\n' % (group, ', '.join(geos)))
+        os.replace(out + '.tmp', out)
+        print(summary)
 
 
 if __name__ == '__main__':
